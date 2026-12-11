@@ -1,1 +1,161 @@
-# Photo-studio-
+# CITY BUILDER PRO
+
+An offline, single-player **3D city-building & management simulation** for **WebGL2 browsers** and **Android (landscape)**.
+
+The simulation core is deterministic, engine-independent TypeScript. Rendering is procedural low-poly 3D built on **Three.js (r180)** — no downloaded art assets, no backend, no accounts, no ads, no telemetry, and no in-app purchases. The Android APK does **not** request `INTERNET` or broad storage permissions.
+
+> **Scope & honesty note.** CITY BUILDER PRO is an original, stylized city builder inspired by the genre — it is **not** a *Cities: Skylines II* port, asset match, or feature-parity claim. See [Verification status](#verification-status) for exactly what has and has not been tested.
+
+---
+
+## Download the Android APK
+
+Pre-built, signature-verified debug APKs are published on the **[GitHub Releases page](../../releases)** (direct asset: `city-builder-pro-0.1.0-debug.apk`, Android 7.0+ / minSdk 24). Debug builds are **pre-releases**: allow *Install unknown apps* for your browser/Files app when Android prompts you. Verify the SHA-256 shown in the release notes / `.sha256` asset after downloading.
+
+To build and sign it yourself, see [Android APK](#android-apk-no-gradle--android-sdk-required). To serve a locally built APK over Wi-Fi to your phone, run `npm run apk:serve` and open `http://<your-computer-ip>:4180/` on the phone.
+
+## Run it (Web)
+
+Requires **Node.js ≥ 20** (developed and verified on Node 22) and a **WebGL2** browser.
+
+```bash
+npm ci
+npm run dev          # http://localhost:5173 (binds 0.0.0.0 for LAN/device testing)
+```
+
+Production build & local preview:
+
+```bash
+npm run build        # tsc --noEmit + vite build -> dist/
+npm run preview      # serves dist/ on port 4173
+```
+
+Everything runs locally. Saves live in your browser's IndexedDB; nothing leaves the device unless you export a `.cbpsave` file yourself.
+
+## Gameplay overview
+
+- **Maps & terrain** — seeded procedural maps (`plains`, `river`, `coast`, …) on a **1,152 m × 1,152 m** grid (288 × 288 cells @ 4 m), split into **9 × 9 unlockable chunks**. Terrain sculpting, elevation-aware roads (`-1 | 0 | 1 | 2` → `-8 / 0 / +6 / +12 m`), water & shoreline rules.
+- **Roads** — straight, curved, freeform, grid and parallel tools; multiple road classes; one-way & lane masks; sidewalks, bike/bus lanes, trees & lighting add-ons; junction splitting/merging; exact-cost previews with undo/redo.
+- **Zoning & growth** — residential (low/med/high), commercial, industrial, office, mixed & specialty zoning; district painting; demand-driven growables (Level 1–3) gated by road frontage, power, water, land value and milestones.
+- **Utilities & services** — power generation & distribution (local road grid + substations + power lines), water pumps/towers/pipes, sewage outfalls & treatment, waste, clinics, schools, police, fire, parks, telecom. Service coverage radii, budgets, and dispatched service vehicles.
+- **Traffic & transit** — deterministic **lane-level A\*** with per-tick expansion budgets, congestion-aware rerouting, traffic signals, emergency preemption, stuck-vehicle watchdog, curb access remapping on road edits, and stop-based transit lines with terminus turnarounds.
+- **Economy & progression** — treasury in integer cents, per-class tax rates, per-department service budgets, monthly ledger & reports, milestones, and resilience loans.
+- **Weather, time & disasters** — day/night cycle, seasons & snow, cloud/fog/precipitation; fires, accidents, floods, storms, tornadoes & earthquakes (`off / low / normal / high` frequency, plus manual triggers), building damage → repair / rubble → demolition.
+- **17 data overlays** (power, water, traffic, transit, population, education, health, crime, fire, air/soil, noise, land value, jobs, happiness, density, zones, …) with neutral daylight analytical lighting, plus underground utilities, zone-cell and chunk-grid views.
+- **Persistence** — 3 manual slots, quicksave, 2 rotating autosaves, and portable **`.cbpsave`** export/import (gzip + base64 envelope with SHA-256 integrity & schema versioning).
+- **Resilience** — automatic pause + banner on WebGL context loss and clean GPU-resource recovery on restore; adaptive render scale to hold frame rate; hidden-tab/background autosave; unread-alert preservation across background UI refreshes.
+
+## Controls
+
+| Input | Action |
+| --- | --- |
+| Left drag (empty ground / Inspect) | Pan camera |
+| Mouse wheel / right drag | Zoom / orbit |
+| Two-finger pinch & twist | Zoom & rotate (cancels any active road chain without committing) |
+| Left click / drag with a tool | Preview & paint / place; `Enter` finishes a road chain |
+| `Esc` / Android **Back** | Cancel chain → disaster aim → tool → drawer → selection → palette → cinematic → Pause |
+| `Space` | Pause / resume |
+| `1` `2` `3` `4` | Pause, 1×, 3×, 8× speed |
+| `Ctrl/⌘+Z`, `Ctrl/⌘+Shift+Z` / `Ctrl/⌘+Y` | Undo / redo |
+| `Ctrl/⌘+S` / `Ctrl/⌘+O` | Quicksave / quickload |
+| `Delete` / `Backspace` | Demolish selection |
+| `F` / `Shift+F` | Focus selection / focus city |
+| `R` / `T` | Rotate building ±15° |
+| `PageUp` / `]` and `PageDown` / `[` | Raise / lower road elevation |
+| `G` / `V` / `M` / `C` | Toggle chunk grid / zone cells / minimap / cinematic mode |
+| `+` / `-` | Zoom |
+| `H` / `?` | Help |
+
+Keyboard shortcuts are ignored while typing in text fields.
+
+### Simulation clock
+
+- **1 tick = 6 game minutes** (`10` ticks/hour, `240` ticks/day, `7,200` ticks per 30-day month, `86,400` ticks per 360-day year).
+- Speeds are **`0 / 4 / 12 / 32` ticks per real second** (pause / 1× / 3× / 8×).
+- New career cities start at **tick 80 = Day 1, 08:00** with **$90,000** (9,000,000¢). Month close happens at `tick % 7200 === 0`.
+
+## Scripts
+
+| Command | What it does |
+| --- | --- |
+| `npm run dev` / `npm run build` / `npm run preview` | Vite dev server / production build / preview |
+| `npm run typecheck` | Strict TypeScript check (`src/` + `tests/`) |
+| `npm test` | Fast unit + regression suites (9 files, 79 tests) |
+| `npm run test:soak` | Multi-map deterministic soak (`CBP_SOAK_TICKS=1500` default; plains, river, coast) |
+| `npm run bench` | Simulation tick & tool-preview latency benchmark → `test-results/perf-bench.json` (`CBP_BENCH_REPORT_ONLY=1` disables timing floors on shared CI) |
+| `npm run chromium:check` | Verifies headless Chromium + WebGL2 (ANGLE/SwiftShader) availability |
+| `npm run test:e2e` | Builds `dist/` and runs the 13-step Playwright browser E2E (screenshots + `e2e-report.json`) |
+| `npm run verify` | `typecheck` → unit tests → `build` → `test:e2e` |
+| `npm run android:toolchain` | Fetches & SHA-256-verifies the pinned CLI Android toolchain into `.cache/android-toolchain` |
+| `npm run android:assets` | Builds the web app and stages offline assets into `android/app/build/assets` |
+| `npm run android:apk` | Full debug APK build (web build + Java + DEX + pack + sign + verify) → `dist-apk/` |
+| `npm run verify:apk` | Deep APK rebuild verification + tamper-rejection self-test |
+| `npm run verify:all` | `verify` + `verify:apk` |
+
+## Android APK (no Gradle / Android SDK required)
+
+The Android shell is a small dependency-free `MainActivity` (`com.citybuilderpro.app`, **minSdk 24 / targetSdk 34**, `sensorLandscape`, `VIBRATE` only) that loads the bundled web app offline from `https://appassets.androidplatform.net/index.html` via `WebViewAssetLoader`-style asset serving. It wires hardware **Back**, `onPause` background saves, and **Storage Access Framework** export/import (request codes `4102` / `4101`) through a chunked JavaScript bridge.
+
+Because this project targets reproducible builds in restricted environments, `scripts/` implements the full APK pipeline directly:
+
+1. **Pinned, hash-verified toolchain** (`scripts/toolchain-lock.json`): Eclipse ECJ (`-1.6` → 8 `.class` files), `dx_ta.jar` (or `d8` when supplied), `aapt2` (from `aaptjs3@2.0.2`), exact **API-34 `android.jar`** (Sable/android-platforms), and **OpenJDK 17 + `keytool`** (from the `jdk4py` manylinux wheel).
+2. **Web asset staging** (`sync-android-assets.mjs`) — minified `dist/` only (source maps excluded), plus `asset-manifest.json`.
+3. **Packing** (`apk-pack.py`) — binary `AndroidManifest.xml` + resources from `aapt2 link`, `classes.dex`, and `assets/www/*`, with 4-byte entry alignment and aligned STORED entries required by v1 signing.
+4. **Signing** (`sign-apk.mjs` + `apk_sign_ts`) — JAR **v1**, and APK Signature Scheme **v2 + v3** with AOSP-compatible chunk digests and algorithm-ID matching.
+
+```bash
+# Debug APK (auto-generates a local debug key in .cache/android-toolchain/keys)
+npm run android:apk
+node scripts/build-apk.mjs --deep        # adds independent androguard verification when installed
+
+# Release APK (debug keys are refused for --release; RSA >= 2048, key must match cert, expiry > 24h)
+export CBP_PRIVATE_KEY_PEM="$(cat release.pk8.pem)"
+export CBP_CERT_PEM="$(cat release.x509.pem)"
+node scripts/build-apk.mjs --release --deep
+# ...or: CBP_PKCS12=/path/release.p12 CBP_STORE_PASSWORD=... node scripts/build-apk.mjs --release
+
+# Verify any APK (v1/v2/v3 + AOSP digests + OpenSSL CMS + badging + asset parity + tamper self-test)
+node scripts/verify-apk.mjs dist-apk/city-builder-pro-0.1.0-debug.apk --deep --self-test
+```
+
+Optional external verifiers are detected automatically: `aapt2`, OpenSSL CMS, `apksigner`, `zipalign`, and **androguard** (`pip install --target .cache/android-toolchain/py-verify androguard` enables the independent Python v1/v2/v3 parser for `--deep`).
+
+**Never commit private keys.** `.gitignore` excludes `*.keystore`, `*.jks`, `*.p12`, `*.pk8`, `*.x509.pem`, `dist/`, `dist-apk/`, `android/app/build/`, and `.cache/`.
+
+## Verification status
+
+Measured in the development sandbox (Linux x86-64, Node 22, headless Chromium **141** with **ANGLE / SwiftShader** software WebGL2):
+
+| Layer | Result |
+| --- | --- |
+| TypeScript | `tsc --noEmit` clean across `src/` and `tests/` |
+| Unit + regression | **79 / 79 passing** (9 Vitest files), including save/load parity, transit terminus flips, month-close ledger, live-traffic undo/redo routing |
+| Deterministic soak | **3 maps × 1,500 ticks** (plains, river, coast): twin-run digest parity, disasters + mid-run edits/undo/redo, export→import→continue twin parity, integrity & vehicle-pool bounds — all passing |
+| Performance bench | ~**350 ticks/sec** on a populated town (p50 ≈ 2.7 ms, p99 ≈ 4.7 ms per tick), ~3,250 road previews/sec — recorded in `test-results/perf-bench.json` (hardware-dependent, not a guarantee) |
+| Browser E2E | **13 / 13 steps passing** against the production `dist/` build: menu/button audit, new-city dialog, speed keys, mouse road chain + exact-cent undo/redo, touch pinch/twist, city growth, inspector repair & upgrade, all 17 overlays, unread alerts, save/rename/export/reload/import/tamper-reject, WebGL context loss & restore, phone landscape & portrait — **0 console errors, 0 page errors, 0 WebGL warnings** |
+| Android debug APK | **51 checks PASS** — ECJ compile, DEX, `aapt2` badging, v1+v2+v3 signatures, AOSP v2/v3 digests, OpenSSL CMS, androguard deep parse, `dist/` asset parity; verifier self-test rejects flipped JS bytes and corrupted signing blocks |
+
+**Not yet verified / known limits:**
+
+- **No physical Android device run yet** (`physicalDeviceTested: false` in `dist-apk/build-report-debug.json`). WebView runtime, SAF flows, and touch feel should be validated on real hardware before a store release.
+- `apksigner` and `zipalign` binaries were unavailable in the sandbox; signature and alignment correctness is instead checked by the built-in AOSP-derived verifier, OpenSSL CMS, `aapt2`, and androguard. Re-verify with `apksigner verify --verbose` on a standard Android SDK machine when available.
+- Headless E2E uses **software rendering (SwiftShader)**, so its frame rates (≈17–33 fps under adaptive scale) are a CPU-rendering floor, not representative of real GPUs.
+- The GitHub Actions workflow in `.github/workflows/ci.yml` is provided for hosted runners; it was not executed from this sandbox.
+
+## Project layout
+
+```
+src/sim/          Deterministic, engine-independent simulation (roads, traffic, zoning, utilities,
+                  buildings, population, services, transit, economy, disasters, weather, world)
+src/render/       Three.js renderer (chunked terrain, instanced buildings/roads/infra, overlays, camera)
+src/input/        Unified mouse / touch / keyboard input router
+src/app/          Tool state machine, controller, Android bridge, lifecycle & context-loss handling
+src/ui/           HUD, palettes, inspector, dialogs, minimap, icons
+src/persistence/  Checksummed two-phase SaveManager + autosave + .cbpsave export/import
+android/          Dependency-free Android WebView shell (Java + resources + manifest)
+scripts/          Pinned Android CLI toolchain, APK pack/sign/verify, headless Chromium setup
+tests/            Vitest unit/regression suites, multi-map soak, perf bench, Playwright E2E
+docs/             Architecture & design invariants
+```
+
+See **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** for module boundaries, determinism rules, the rendering/context-restore contract, save format, and the APK signing pipeline.

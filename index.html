@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="theme-color" content="#0b1119" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="description" content="City Builder Pro — deterministic 3D city simulation in your browser: roads, zoning, utilities, citizens, transit, economy, weather and disasters." />
+    <title>City Builder Pro</title>
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+  </head>
+  <body>
+    <div id="app"></div>
+    <div id="boot-splash" role="status" aria-live="polite">
+      <div class="boot-logo">CITY BUILDER <span>PRO</span></div>
+      <div class="boot-bar"><i></i></div>
+      <div class="boot-msg" id="boot-msg">Initializing WebGL renderer &amp; deterministic simulation…</div>
+    </div>
+    <noscript>
+      <div style="position:fixed;inset:0;display:grid;place-items:center;background:#0b1119;color:#e8eef5;font:16px system-ui;padding:24px;text-align:center">
+        City Builder Pro requires JavaScript and WebGL to run the live 3D city simulation.
+      </div>
+    </noscript>
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>

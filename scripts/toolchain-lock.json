@@ -1,0 +1,57 @@
+{
+  "description": "Pinned, checksum-verified headless Android CLI toolchain used when JAVA_HOME / ANDROID_HOME are not supplied. Nothing in .cache/ is committed to Git.",
+  "android": {
+    "compileSdk": 34,
+    "minSdk": 24,
+    "targetSdk": 34,
+    "package": "com.citybuilderpro.app",
+    "versionName": "0.1.0",
+    "versionCode": 1
+  },
+  "artifacts": {
+    "androidJar": {
+      "path": "android.jar",
+      "size": 26361808,
+      "sha256": "6cea1df3efb77103ac3e2beb9bf4718964b0e0869ab16d39d29d5cbae1c147ad",
+      "gitBlobSha": "923bafccf73aef996495c559e919ad8be3cabd58",
+      "source": "https://github.com/Sable/android-platforms (android-34/android.jar @ b439048ed3def8f48fa5801bb4bf4729b112f7ac)",
+      "githubApi": "https://api.github.com/repos/Sable/android-platforms/contents/android-34/android.jar?ref=b439048ed3def8f48fa5801bb4bf4729b112f7ac"
+    },
+    "dxJar": {
+      "path": "dx_ta.jar",
+      "size": 607452,
+      "sha256": "7c58108d65eea49955f2fb9201584541925b0c86510d97851279b58da4d368f2",
+      "source": "https://github.com/kedargn/IDEonAndroidForAndroidPlatform (Android IDE/libs/dx_ta.jar @ af1e4389a56506e4574cc40e60da63033d1af00f)",
+      "githubApi": "https://api.github.com/repos/kedargn/IDEonAndroidForAndroidPlatform/contents/Android%20IDE/libs/dx_ta.jar?ref=af1e4389a56506e4574cc40e60da63033d1af00f"
+    },
+    "ecjFallback": {
+      "path": "ecj-3.6.2.jar",
+      "size": 1143351,
+      "sha256": "b266b2228b26d0e38f02e1bb60e68c43dac6b4592fcfcdc945da03e2522e927f",
+      "source": "https://github.com/kedargn/IDEonAndroidForAndroidPlatform (Android IDE/libs/ecj.jar @ af1e4389a56506e4574cc40e60da63033d1af00f)",
+      "githubApi": "https://api.github.com/repos/kedargn/IDEonAndroidForAndroidPlatform/contents/Android%20IDE/libs/ecj.jar?ref=af1e4389a56506e4574cc40e60da63033d1af00f",
+      "note": "Java 6/7-capable Eclipse batch compiler; sandbox also validates ecj.jar 3.8.2 (sha256 78510251c3583ee6faeea2f267332a39d5a874631a160d857dde26e169eb0a08)."
+    },
+    "aapt2": {
+      "package": "aaptjs3",
+      "version": "2.0.2",
+      "tarball": "https://registry.npmjs.org/aaptjs3/-/aaptjs3-2.0.2.tgz",
+      "tgzSha256": "26031bd1acb577edce91675ae92daf63cf85795d4e2399333edeb994dd9197e9",
+      "entry": "package/bin/x64/linux/aapt2",
+      "size": 6272680,
+      "sha256": "e4dff6060827a3e401bce376e47916f2f93a89602af54973ffd3fdfc2528be3f",
+      "relative": "npm/aapt/package/bin/x64/linux/aapt2"
+    },
+    "jre17": {
+      "package": "jdk4py",
+      "version": "17.0.9.2",
+      "wheel": "https://files.pythonhosted.org/packages/ab/91/7e856a437beabdcf100ceec6754ffa84f505c2e147b1dbdc2d0330ab39bd/jdk4py-17.0.9.2-0-py3-none-manylinux1_x86_64.whl",
+      "filename": "jdk4py-17.0.9.2-0-py3-none-manylinux1_x86_64.whl",
+      "size": 37815804,
+      "sha256": "d9e5235e110182b9291ea09da413309b19dcf12d104d9aa3624abe210e593d7c",
+      "platform": "linux-x64",
+      "javaRelative": "py/jdk4py/java-runtime/bin/java",
+      "keytoolRelative": "py/jdk4py/java-runtime/bin/keytool"
+    }
+  }
+}

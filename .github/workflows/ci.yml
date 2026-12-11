@@ -1,0 +1,110 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  web:
+    name: Typecheck, unit, soak, build & browser E2E
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Shared libraries required by @sparticuz/chromium on headless Ubuntu 24.04.
+      - name: Install headless Chromium runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libnss3 libnspr4 libatk1.0-0t64 libatk-bridge2.0-0t64 libatspi2.0-0t64 \
+            libcups2t64 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 \
+            libxrandr2 libgbm1 libasound2t64 libpango-1.0-0 libcairo2 libx11-6 libxcb1 libxext6
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Unit & regression tests
+        run: npm test
+
+      - name: Deterministic multi-map soak
+        run: npm run test:soak
+
+      - name: Production build
+        run: npm run build
+
+      - name: Headless WebGL2 probe
+        run: npm run chromium:check
+
+      - name: Production browser E2E (SwiftShader WebGL2)
+        run: npm run test:e2e
+
+      - name: Simulation & tool benchmark (report only on shared runners)
+        run: npm run bench
+        env:
+          CBP_BENCH_REPORT_ONLY: '1'
+
+      - name: Upload E2E & perf artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-test-artifacts
+          if-no-files-found: ignore
+          path: |
+            test-results/
+
+  android:
+    name: Android APK build, deep signature verification & tamper self-test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install OpenSSL & androguard (independent deep APK verifier)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends openssl
+          python3 -m pip install --upgrade pip
+          python3 -m pip install --target .cache/android-toolchain/py-verify androguard
+
+      - name: Fetch & verify pinned Android CLI toolchain
+        run: npm run android:toolchain -- --verify
+
+      - name: Build debug APK (web + ECJ + DEX + aapt2 + v1/v2/v3 sign) and deep-verify
+        run: node scripts/build-apk.mjs --deep
+
+      - name: Independent APK verification & tamper-rejection self-test
+        run: node scripts/verify-apk.mjs dist-apk/city-builder-pro-0.1.0-debug.apk --deep --self-test
+
+      - name: Upload debug APK & verification reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: city-builder-pro-debug-apk
+          path: |
+            dist-apk/*.apk
+            dist-apk/*.json

@@ -1,0 +1,51 @@
+# Dependencies
+node_modules/
+
+# Build outputs (APKs are delivered via Releases / artifacts, never committed)
+dist/
+dist-apk/
+build/
+out/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+
+# Sandbox / local toolchains & caches
+.cache/
+.tools/
+.tmp/
+
+# Android / Gradle generated state
+android/.gradle/
+android/.idea/
+android/local.properties
+android/app/build/
+android/app/release/
+android/build/
+**/captures/
+.externalNativeBuild/
+.cxx/
+
+# Signing material — NEVER commit private keys
+*.keystore
+*.jks
+*.p12
+*.pk8
+*.x509.pem
+!debug.keystore.example
+keystore.properties
+**/keystore.properties
+
+# OS / editors / logs
+.DS_Store
+Thumbs.db
+*.log
+logs/
+coverage/
+playwright-report/
+test-results/
+.vscode/*
+!.vscode/extensions.json
+.idea/

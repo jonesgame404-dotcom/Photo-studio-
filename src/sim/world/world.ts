@@ -1,0 +1,1738 @@
+import {
+  MAP_CELLS,
+  TICKS_PER_DAY,
+  TICKS_PER_HOUR,
+  START_TICK,
+  TICKS_PER_MONTH,
+  TICKS_PER_SECOND,
+  ZONE,
+  vehicleMaskFor,
+  type ChallengeId,
+  type DisasterFrequency,
+  type DisasterKind,
+  type ElevationLevel,
+  type JunctionControl,
+  type GameMode,
+  type Id,
+  type MapId,
+  type OverlayId,
+  type RoadClassId,
+  type ServiceDepartment,
+  type TransitMode,
+  type ValidationIssue,
+  type Vec2,
+  type VehicleKind,
+  type ZoneType,
+} from '../core/types';
+import { clamp, clamp01 } from '../core/math';
+import { stableDigest } from '../core/hash';
+import { Rng } from '../core/rng';
+import { EventLog, type LedgerCategory, type SimEventType } from '../core/events';
+import {
+  BUILDING_DEFS,
+  CHALLENGES,
+  MODE_CONFIGS,
+  ROAD_DEFS,
+  ZONE_DEFS,
+  dollarsToCents,
+  getBuildingDef,
+  type ModeConfig,
+} from '../config/catalog';
+import {
+  applyTerrainPatch,
+  canUnlockChunk,
+  cellIndex,
+  createTerrain,
+  deserializeTerrain,
+  previewTerrainBrush,
+  sampleHeight,
+  serializeTerrain,
+  setChunkUnlocked,
+  unlockCostDollars,
+  unlockedChunkCount,
+  worldToCellX,
+  worldToCellZ,
+  type CellBlocker,
+  type TerrainBrushOptions,
+  type TerrainBrushPreview,
+  type TerrainState,
+} from './terrain';
+import {
+  adjustEdgesElevation,
+  applyRoadPatch,
+  createRoadGraph,
+  deserializeRoadGraph,
+  nearestRoadEdge,
+  queryEdgeIds,
+  remapEdgePosition,
+  serializeRoadGraph,
+  setEdgesRules,
+  setJunctionConfig,
+  updateEdgeEnvironmentBlocks,
+  validateRoadGraphIntegrity,
+  type RoadAddons,
+  type RoadEdge,
+  type RoadGraph,
+  type RoadGraphPatch,
+  type RoadRules,
+} from '../roads/graph';
+import { planRoadDemolition, planRoadTool, type RoadPlanResult, type RoadToolInput } from '../roads/planner';
+import { buildLaneNetwork, type LaneNetwork } from '../traffic/lanes';
+import { Pathfinder } from '../traffic/pathfinding';
+import { TrafficSimulator, VEHICLE_SPECS, type Vehicle } from '../traffic/simulation';
+import {
+  BuildingManager,
+  frontDoorPoint,
+  parkingCapacity,
+  type BuildingInstance,
+  type BuildingPatch,
+  type PlacementPreview,
+  type PlacementRequest,
+} from '../buildings/manager';
+import { ZoneSystem, computeDemand, type District, type ZoneBrushInput, type ZonePreview } from '../zoning/zones';
+import { InfraManager, INFRA_DEFS, type InfraKind, type InfraLine, type InfraPreview } from '../utilities/infra';
+import { UtilitySystem, isOperational } from '../utilities/network';
+import { PopulationSystem, type MobilityHost, type TripPurpose, type TripRequest } from '../citizens/population';
+import {
+  TransitSystem,
+  type RoadTransitAssignment,
+  type TransitHost,
+  type TransitLine,
+  type TransitPreview,
+} from '../transit/system';
+import { EconomySystem, fmt, type EconomyEvent, type TaxRates } from '../economy/economy';
+import { createWeather, serializeWeather, stepWeather, weatherSpeedMultiplier, type WeatherState } from './weather';
+import { DisasterSystem } from '../disasters/system';
+import { ServiceDispatcher } from '../services/dispatch';
+import { MobilityRouter, sampleDist, selectCurbLane, type CurbTarget } from './routing';
+import { CommandHistory, type ChunkToggle, type CommandRecord, type PatchBundle } from './commands';
+
+export interface NewGameConfig {
+  mapId: MapId;
+  seed?: number;
+  mode?: GameMode;
+  challenge?: ChallengeId;
+  disasters?: DisasterFrequency;
+  cityName?: string;
+  allowSnow?: boolean;
+}
+
+export interface BundlePreview {
+  ok: boolean;
+  costCents: number;
+  refundCents: number;
+  netCostCents: number;
+  affordable: boolean;
+  errors: ValidationIssue[];
+  warnings: ValidationIssue[];
+  bundle: PatchBundle | null;
+  roadPlan?: RoadPlanResult;
+  buildingPreview?: PlacementPreview;
+  zonePreview?: ZonePreview;
+  terrainPreview?: TerrainBrushPreview;
+  infraPreview?: InfraPreview;
+}
+
+interface ShuttlePassenger {
+  citizenId: Id;
+  destBuilding: Id;
+  purpose: TripPurpose;
+}
+
+interface ActiveTripMeta {
+  fromBuilding: Id;
+  toBuilding: Id;
+  kind: VehicleKind;
+  reservedOriginParking: boolean;
+  shuttle?: boolean;
+}
+
+const ISSUE = (code: string, message: string, x?: number, z?: number): ValidationIssue => ({ code, message, x, z });
+
+export class GameWorld implements MobilityHost, TransitHost {
+  readonly config: Required<Omit<NewGameConfig, 'seed' | 'cityName'>> & { seed: number; cityName: string };
+  readonly mode: ModeConfig;
+  tick = START_TICK;
+  speedIndex = 1;
+  pausedBeforeModal = false;
+  activeOverlay: OverlayId = 'none';
+  nextEntityId = 1;
+
+  rng: Rng;
+  terrain: TerrainState;
+  roads: RoadGraph;
+  net: LaneNetwork;
+  buildings = new BuildingManager();
+  zones = new ZoneSystem();
+  infra = new InfraManager();
+  utilities = new UtilitySystem();
+  population = new PopulationSystem(4096);
+  transit = new TransitSystem();
+  economy: EconomySystem;
+  weather: WeatherState;
+  disasters: DisasterSystem;
+  services: ServiceDispatcher;
+  pathfinder: Pathfinder;
+  traffic: TrafficSimulator;
+  router: MobilityRouter;
+  history = new CommandHistory(64);
+  events: EventLog = new EventLog(256);
+
+  private roadChecker = this.buildings.makeCorridorChecker();
+  private tripMeta = new Map<Id, ActiveTripMeta>();
+  private shuttlePassengers = new Map<Id, ShuttlePassenger[]>();
+  private parkedCarsByBuilding = new Map<Id, number>();
+  private previewSeq = -1;
+  private lastBuildingsVersion = -1;
+  private lastInfraVersion = -1;
+  private lastShortage = { power: false, water: false, sewage: false };
+  private wasteThisTick = 0;
+  private lastTransitUpkeepDollars = 0;
+  private exportedTonnesThisTick = 0;
+  private totalRoadMetersBuilt = 0;
+  private goodsStock = 40;
+  version = 1;
+  readonly cellBlocker: CellBlocker;
+
+  constructor(cfg: NewGameConfig) {
+    const seed = cfg.seed ?? 1337;
+    const modeId = cfg.mode ?? 'career';
+    this.mode = MODE_CONFIGS[modeId];
+    const challenge = cfg.challenge ?? 'none';
+    const chCfg = challenge !== 'none' ? CHALLENGES[challenge] : undefined;
+    this.config = {
+      mapId: cfg.mapId,
+      seed,
+      mode: modeId,
+      challenge,
+      disasters: cfg.disasters ?? chCfg?.disasters ?? this.mode.defaultDisasters,
+      cityName: cfg.cityName ?? 'New Meridian',
+      allowSnow: cfg.allowSnow ?? true,
+    };
+    const alloc = () => this.allocId();
+    this.rng = new Rng(seed).fork('sim');
+    this.terrain = createTerrain(cfg.mapId, seed, this.mode.allUnlocked, alloc);
+    this.roads = createRoadGraph();
+    this.net = buildLaneNetwork(this.roads);
+    this.weather = createWeather(seed, this.tick, this.config.allowSnow);
+    this.economy = new EconomySystem(this.mode, 0, challenge);
+    this.economy.currentMonthStartTick = Math.floor(this.tick / TICKS_PER_MONTH) * TICKS_PER_MONTH;
+    this.disasters = new DisasterSystem(this.config.disasters);
+    this.pathfinder = new Pathfinder(this.net, { maxExpansionsPerSearch: 2600, maxExpansionsPerTick: 3200, cacheLimit: 1200 });
+    this.traffic = new TrafficSimulator(this.roads, this.net, {
+      onArrive: (v) => this.handleVehicleArrive(v),
+      onCancel: (v, reason) => this.handleVehicleCancel(v, reason),
+      requestReroute: (v, urgent) => this.handleReroute(v, urgent),
+    });
+    this.router = new MobilityRouter(this.net, this.roads, this.pathfinder, this.traffic, alloc);
+    this.services = new ServiceDispatcher({
+      buildings: this.buildings,
+      roads: this.roads,
+      router: this.router,
+      disasters: this.disasters,
+      population: this.population,
+      alloc,
+    });
+    this.population.onDeath = (homeId) => this.services.recordDeath(homeId, this.tick);
+    this.cellBlocker = (cx, cz) => {
+      const i = cellIndex(cx, cz);
+      if (this.buildings.cellBuilding[i]) return 'building';
+      const x = cx * 4 - (MAP_CELLS * 4) / 2 + 2;
+      const z = cz * 4 - (MAP_CELLS * 4) / 2 + 2;
+      for (const eid of queryEdgeIds(this.roads, x - 2, z - 2, x + 2, z + 2)) {
+        const e = this.roads.edges.get(eid);
+        if (!e || e.elevation > 0) continue;
+        const half = ROAD_DEFS[e.roadClass].width * 0.5;
+        if (pointDistToEdge(x, z, e) <= half + 0.8) return 'road';
+      }
+      return null;
+    };
+    this.roadChecker = this.buildings.makeCorridorChecker();
+    this.utilities.solveNetworks(this.buildings, this.infra, this.utilityEnv());
+    this.refreshDemand();
+    this.pushEvent('build', 'info', `Welcome to ${this.config.cityName}`, `${this.mode.name} on ${cfg.mapId} · Treasury ${fmt(this.economy.balanceCents)}.`);
+  }
+
+  private allocId(): Id {
+    return this.nextEntityId++;
+  }
+
+  private previewAlloc(start = -100000): () => Id {
+    let n = start - (this.tick % 997) * 1000;
+    return () => n--;
+  }
+
+  get maxMilestone(): number {
+    return this.mode.allUnlocked ? 6 : this.economy.milestoneIndex;
+  }
+
+  get buildCostMult(): number {
+    return this.mode.freeBuild || this.mode.unlimitedMoney ? 0 : 1;
+  }
+
+  private get costMult(): number { return this.buildCostMult; }
+
+  private utilityEnv() {
+    return {
+      tick: this.tick,
+      daylight01: this.weather.daylight01,
+      cloud01: this.weather.cloud01,
+      wind01: this.weather.wind01,
+      night01: this.weather.night01,
+      serviceBudgets: this.economy.serviceBudgets,
+      mode: this.mode,
+    };
+  }
+
+  private pushEvent(
+    type: SimEventType,
+    severity: 'info' | 'success' | 'warning' | 'danger' | 'money',
+    title: string,
+    detail: string,
+    extra: Partial<{ x: number; z: number; targetKind: 'building' | 'road' | 'junction' | 'vehicle' | 'transitLine' | 'district'; targetId: Id; amountCents: number; disaster: DisasterKind; buildingId?: Id; edgeId?: Id }> = {},
+  ): void {
+    const { buildingId, edgeId, ...rest } = extra;
+    const derivedKind = rest.targetKind ?? (buildingId ? 'building' : edgeId ? 'road' : undefined);
+    const derivedId = rest.targetId ?? (buildingId || edgeId || undefined);
+    this.events.push({ tick: this.tick, type, severity, title, detail, ...rest, targetKind: derivedKind, targetId: derivedId });
+  }
+
+  // ============================ PREVIEWS & COMMANDS ============================
+
+  previewRoad(input: RoadToolInput): BundlePreview {
+    const plan = planRoadTool(
+      this.roads, this.terrain, input, this.previewAlloc(), this.tick, false, this.roadChecker, this.maxMilestone,
+    );
+    if (!plan.ok || !plan.patch) return this.wrapSingle(plan, plan.costCents, plan.refundCents, null, 'construction', plan);
+    const bundle: PatchBundle = {
+      label: plan.patch.label,
+      roads: [plan.patch],
+      costCents: Math.round(plan.costCents * this.costMult),
+      refundCents: plan.refundCents,
+      category: 'construction',
+    };
+    return this.makeBundlePreview(bundle, plan.errors, plan.warnings, { roadPlan: plan });
+  }
+
+  commitRoad(input: RoadToolInput): BundlePreview & { committed: boolean } {
+    // Validate & allocate real IDs inside one transaction; affordability is checked before apply.
+    const dry = planRoadTool(this.roads, this.terrain, input, this.previewAlloc(), this.tick, false, this.roadChecker, this.maxMilestone);
+    if (!dry.ok) return { ...this.wrapSingle(dry, 0, 0, null, 'construction', dry), committed: false };
+    const plan = planRoadTool(this.roads, this.terrain, input, () => this.allocId(), this.tick, true, this.roadChecker, this.maxMilestone);
+    if (!plan.ok || !plan.patch) return { ...this.wrapSingle(plan, plan.costCents, plan.refundCents, null, 'construction', plan), committed: false };
+    const bundle: PatchBundle = {
+      label: plan.patch.label,
+      roads: [plan.patch],
+      costCents: Math.round(plan.costCents * this.costMult),
+      refundCents: plan.refundCents,
+      category: 'construction',
+    };
+    const prev = this.makeBundlePreview(bundle, plan.errors, plan.warnings, { roadPlan: plan });
+    if (!prev.ok || !prev.affordable) return { ...prev, committed: false };
+    this.commitBundle(prev);
+    this.totalRoadMetersBuilt += plan.lengthMeters;
+    return { ...prev, committed: true };
+  }
+
+  previewRoadDemolition(edgeIds: Id[]): BundlePreview {
+    const plan = planRoadDemolition(this.roads, edgeIds, this.tick);
+    if (!plan.ok || !plan.patch) return this.wrapSingle(plan, plan.costCents, plan.refundCents, null, 'demolition', plan);
+    const bundle: PatchBundle = {
+      label: plan.patch.label,
+      roads: [plan.patch],
+      costCents: 0,
+      refundCents: plan.refundCents,
+      category: 'demolition',
+    };
+    return this.makeBundlePreview(bundle, plan.errors, plan.warnings, { roadPlan: plan });
+  }
+
+  commitRoadDemolition(edgeIds: Id[]): BundlePreview & { committed: boolean } {
+    const prev = this.previewRoadDemolition(edgeIds);
+    if (!prev.ok || !prev.affordable) return { ...prev, committed: false };
+    this.commitBundle(prev);
+    return { ...prev, committed: true };
+  }
+
+  updateRoadRules(edgeIds: Id[], rules: Partial<RoadRules>, addons?: Partial<RoadAddons>): { ok: boolean; error?: string } {
+    const valid = edgeIds.filter((id) => this.roads.edges.has(id));
+    const patch = setEdgesRules(this.roads, valid, rules, addons);
+    if (!patch) return { ok: false, error: 'No changes to apply.' };
+    const cost = Math.round(patch.costCents * this.costMult);
+    const bundle: PatchBundle = { label: patch.label, roads: [patch], costCents: cost, refundCents: patch.refundCents, category: 'construction' };
+    const prev = this.makeBundlePreview(bundle, [], []);
+    if (!prev.ok || !prev.affordable) return { ok: false, error: 'Insufficient funds.' };
+    this.commitBundle(prev);
+    return { ok: true };
+  }
+
+  updateJunction(nodeId: Id, control: JunctionControl, crosswalks = true): { ok: boolean; error?: string } {
+    if (!this.roads.nodes.has(nodeId)) return { ok: false, error: 'Junction not found.' };
+    const patch = setJunctionConfig(this.roads, nodeId, { control, crosswalks });
+    if (!patch) return { ok: false, error: 'No junction change needed.' };
+    const bundle: PatchBundle = { label: patch.label, roads: [patch], costCents: Math.round(patch.costCents * this.costMult), refundCents: patch.refundCents, category: 'construction' };
+    const prev = this.makeBundlePreview(bundle, [], []);
+    if (!prev.affordable) return { ok: false, error: 'Insufficient funds.' };
+    this.commitBundle(prev);
+    return { ok: true };
+  }
+
+  changeRoadElevation(edgeIds: Id[], target: ElevationLevel): { ok: boolean; errors: ValidationIssue[]; committed: boolean } {
+    const r = adjustEdgesElevation(this.roads, this.terrain, edgeIds, target);
+    if (!r.ok || !r.patch) return { ok: false, errors: r.errors, committed: false };
+    const bundle: PatchBundle = { label: r.patch.label, roads: [r.patch], costCents: Math.round(r.costCents * this.costMult), refundCents: 0, category: 'construction' };
+    const prev = this.makeBundlePreview(bundle, r.errors, []);
+    if (!prev.affordable) return { ok: false, errors: [ISSUE('funds', 'Insufficient funds.')], committed: false };
+    this.commitBundle(prev);
+    return { ok: true, errors: [], committed: true };
+  }
+
+  previewBuilding(req: PlacementRequest): BundlePreview {
+    const bp = this.buildings.previewPlacement(
+      req, this.terrain, this.roads, this.previewAlloc(), this.tick, this.maxMilestone, this.costMult, this.mode.buildTimeMult,
+    );
+    if (!bp.ok || !bp.patch) return this.wrapSingle(bp, bp.costCents, bp.refundCents, null, 'construction', undefined, bp);
+    const bundle: PatchBundle = { label: bp.patch.label, buildings: [bp.patch], costCents: bp.costCents, refundCents: bp.refundCents, category: 'construction' };
+    return this.makeBundlePreview(bundle, bp.errors, bp.warnings, { buildingPreview: bp });
+  }
+
+  placeBuilding(req: PlacementRequest): BundlePreview & { committed: boolean; buildingId?: Id } {
+    const bp = this.buildings.previewPlacement(
+      req, this.terrain, this.roads, () => this.allocId(), this.tick, this.maxMilestone, this.costMult, this.mode.buildTimeMult,
+    );
+    if (!bp.ok || !bp.patch) {
+      return { ...this.wrapSingle(bp, bp.costCents, bp.refundCents, null, 'construction', undefined, bp), committed: false };
+    }
+    const bundle: PatchBundle = { label: bp.patch.label, buildings: [bp.patch], costCents: bp.costCents, refundCents: bp.refundCents, category: 'construction' };
+    const prev = this.makeBundlePreview(bundle, bp.errors, bp.warnings, { buildingPreview: bp });
+    if (!prev.affordable) return { ...prev, committed: false };
+    this.commitBundle(prev);
+    const id = bp.patch.after.find((b) => b !== null)?.id;
+    return { ...prev, committed: true, buildingId: id };
+  }
+
+  upgradeBuilding(id: Id): { ok: boolean; error?: string } {
+    const up = this.buildings.previewUpgrade(id, this.terrain, this.roads, this.maxMilestone, this.costMult);
+    if (!up.ok || !up.patch) return { ok: false, error: up.errors[0]?.message ?? 'Cannot upgrade.' };
+    const bundle: PatchBundle = { label: up.patch.label, buildings: [up.patch], costCents: up.costCents, refundCents: up.refundCents, category: 'construction' };
+    const prev = this.makeBundlePreview(bundle, up.errors, up.warnings);
+    if (!prev.affordable) return { ok: false, error: 'Insufficient funds.' };
+    this.commitBundle(prev);
+    return { ok: true };
+  }
+
+  rotateBuilding(id: Id, angle: number): { ok: boolean; error?: string } {
+    const rp = this.buildings.previewRotate(id, angle, this.terrain, this.roads);
+    if (!rp.ok || !rp.patch) return { ok: false, error: rp.errors[0]?.message ?? 'Cannot rotate.' };
+    const bundle: PatchBundle = { label: rp.patch.label, buildings: [rp.patch], costCents: Math.round(rp.costCents * this.costMult), refundCents: rp.refundCents, category: 'construction' };
+    const prev = this.makeBundlePreview(bundle, rp.errors, rp.warnings);
+    if (!prev.affordable) return { ok: false, error: 'Insufficient funds.' };
+    this.commitBundle(prev);
+    return { ok: true };
+  }
+
+  previewDemolishBuildings(ids: Id[]): BundlePreview {
+    const dp = this.buildings.previewDemolish(ids, this.tick);
+    if (!dp.ok || !dp.patch) return this.wrapSingle(dp, dp.costCents, dp.refundCents, null, 'demolition', undefined, dp);
+    const bundle: PatchBundle = { label: dp.patch.label, buildings: [dp.patch], costCents: dp.costCents, refundCents: dp.refundCents, category: 'demolition' };
+    return this.makeBundlePreview(bundle, dp.errors, dp.warnings, { buildingPreview: dp });
+  }
+
+  demolishBuildings(ids: Id[]): BundlePreview & { committed: boolean } {
+    const prev = this.previewDemolishBuildings(ids);
+    if (!prev.ok || !prev.affordable) return { ...prev, committed: false };
+    this.commitBundle(prev);
+    return { ...prev, committed: true };
+  }
+
+  repairBuilding(id: Id): { ok: boolean; error?: string } {
+    const b = this.buildings.buildings.get(id);
+    if (!b) return { ok: false, error: 'Building not found.' };
+    if (b.status === 'rubble') return { ok: false, error: 'Rubble must be cleared and rebuilt.' };
+    const need = Math.max(b.damage, 100 - b.condition);
+    if (need < 1) return { ok: false, error: 'Building is already in good condition.' };
+    const def = getBuildingDef(b.defId);
+    const cost = Math.round(dollarsToCents(Math.max(50, def.cost * (need / 100) * 0.35)) * this.costMult);
+    if (!this.economy.canAfford(cost)) return { ok: false, error: `Repairs cost ${fmt(cost)}.` };
+    const before = { ...b, problems: b.problems.slice(), households: b.households.slice(), employees: b.employees.slice() };
+    const after: BuildingInstance = {
+      ...before,
+      damage: 0,
+      condition: Math.max(before.condition, 92),
+      fire: 0,
+      status: before.status === 'abandoned' && before.growable ? before.status : 'active',
+    };
+    const patch: BuildingPatch = { label: `Repair ${def.name}`, before: [before], after: [after], removedTrees: [], costCents: cost, refundCents: 0 };
+    const prev = this.makeBundlePreview({ label: patch.label, buildings: [patch], costCents: cost, refundCents: 0, category: 'repair' }, [], []);
+    this.commitBundle(prev);
+    return { ok: true };
+  }
+
+  previewZones(input: ZoneBrushInput): BundlePreview {
+    const zp = this.zones.previewBrush(input, this.terrain, this.buildings, this.maxMilestone, this.mode.allUnlocked);
+    if (!zp.ok || !zp.patch) return this.wrapSingle(zp, zp.costCents, 0, null, 'construction', undefined, undefined, zp);
+    const cost = Math.round(zp.costCents * this.costMult);
+    const bundle: PatchBundle = { label: zp.patch.label, zones: [zp.patch], costCents: cost, refundCents: 0, category: 'construction' };
+    return this.makeBundlePreview(bundle, zp.errors, zp.warnings, { zonePreview: zp });
+  }
+
+  applyZoneBrush(input: ZoneBrushInput): BundlePreview & { committed: boolean } {
+    const prev = this.previewZones(input);
+    if (!prev.ok || !prev.affordable) return { ...prev, committed: false };
+    this.commitBundle(prev);
+    return { ...prev, committed: true };
+  }
+
+  createDistrict(name?: string): District {
+    const d = this.zones.createDistrict(this.allocId(), name);
+    this.pushEvent('policy', 'info', 'District created', `${d.name} is ready to paint with the District brush.`, { targetKind: 'district', targetId: d.id });
+    return d;
+  }
+
+  setDistrictPolicy(id: Id, key: keyof District['policies'], value: boolean): { ok: boolean; error?: string } {
+    const d = this.zones.districts.get(id);
+    if (!d) return { ok: false, error: 'District not found.' };
+    d.policies[key] = value;
+    this.pushEvent('policy', 'info', `${d.name}: ${key}`, value ? 'Policy enabled.' : 'Policy disabled.', { targetKind: 'district', targetId: id });
+    return { ok: true };
+  }
+
+  deleteDistrict(id: Id): { ok: boolean; error?: string } {
+    const p = this.zones.deleteDistrict(id);
+    if (!p) return { ok: false, error: 'District not found.' };
+    const prev = this.makeBundlePreview({ label: p.label, zones: [p], costCents: 0, refundCents: 0, category: 'construction' }, [], []);
+    this.commitBundle(prev);
+    return { ok: true };
+  }
+
+  previewTerrain(opts: TerrainBrushOptions): BundlePreview {
+    const tp = previewTerrainBrush(this.terrain, opts, this.cellBlocker, this.previewAlloc());
+    if (!tp.ok || !tp.patch) return this.wrapSingle(tp, tp.costCents, 0, null, 'landscaping', undefined, undefined, undefined, tp);
+    const cost = Math.round(tp.costCents * this.costMult);
+    const bundle: PatchBundle = { label: `Terrain: ${opts.tool}`, terrain: [tp.patch], costCents: cost, refundCents: 0, category: 'landscaping' };
+    return this.makeBundlePreview(bundle, tp.errors, tp.warnings, { terrainPreview: tp });
+  }
+
+  applyTerrain(opts: TerrainBrushOptions): BundlePreview & { committed: boolean } {
+    const tp = previewTerrainBrush(this.terrain, opts, this.cellBlocker, () => this.allocId());
+    if (!tp.ok || !tp.patch) return { ...this.wrapSingle(tp, tp.costCents, 0, null, 'landscaping', undefined, undefined, undefined, tp), committed: false };
+    const cost = Math.round(tp.costCents * this.costMult);
+    const prev = this.makeBundlePreview({ label: `Terrain: ${opts.tool}`, terrain: [tp.patch], costCents: cost, refundCents: 0, category: 'landscaping' }, tp.errors, tp.warnings, { terrainPreview: tp });
+    if (!prev.affordable) return { ...prev, committed: false };
+    this.commitBundle(prev);
+    return { ...prev, committed: true };
+  }
+
+  previewInfra(kind: InfraKind, points: readonly Vec2[], elevation: ElevationLevel = 0, aBuilding = 0, bBuilding = 0): BundlePreview {
+    const ip = this.infra.previewBuild(kind, points, elevation, this.terrain, this.previewAlloc(), this.tick, this.maxMilestone, this.costMult, aBuilding, bBuilding);
+    if (!ip.ok || !ip.patch) return this.wrapSingle(ip, ip.costCents, ip.refundCents, null, 'construction', undefined, undefined, undefined, undefined, ip);
+    const bundle: PatchBundle = { label: ip.patch.label, infra: [ip.patch], costCents: ip.costCents, refundCents: ip.refundCents, category: 'construction' };
+    return this.makeBundlePreview(bundle, ip.errors, ip.warnings, { infraPreview: ip });
+  }
+
+  buildInfra(kind: InfraKind, points: readonly Vec2[], elevation: ElevationLevel = 0, aBuilding = 0, bBuilding = 0): BundlePreview & { committed: boolean } {
+    const ip = this.infra.previewBuild(kind, points, elevation, this.terrain, () => this.allocId(), this.tick, this.maxMilestone, this.costMult, aBuilding, bBuilding);
+    if (!ip.ok || !ip.patch) return { ...this.wrapSingle(ip, ip.costCents, ip.refundCents, null, 'construction', undefined, undefined, undefined, undefined, ip), committed: false };
+    const prev = this.makeBundlePreview({ label: ip.patch.label, infra: [ip.patch], costCents: ip.costCents, refundCents: ip.refundCents, category: 'construction' }, ip.errors, ip.warnings, { infraPreview: ip });
+    if (!prev.affordable) return { ...prev, committed: false };
+    this.commitBundle(prev);
+    return { ...prev, committed: true };
+  }
+
+  demolishInfra(ids: Id[]): BundlePreview & { committed: boolean } {
+    const ip = this.infra.previewDemolish(ids, this.tick);
+    if (!ip.ok || !ip.patch) return { ...this.wrapSingle(ip, ip.costCents, ip.refundCents, null, 'demolition', undefined, undefined, undefined, undefined, ip), committed: false };
+    const prev = this.makeBundlePreview({ label: ip.patch.label, infra: [ip.patch], costCents: ip.costCents, refundCents: ip.refundCents, category: 'demolition' }, ip.errors, ip.warnings, { infraPreview: ip });
+    if (!prev.affordable) return { ...prev, committed: false };
+    this.commitBundle(prev);
+    return { ...prev, committed: true };
+  }
+
+  previewUnlockChunk(index: number): BundlePreview {
+    const chk = canUnlockChunk(this.terrain, index);
+    const cost = Math.round(dollarsToCents(unlockCostDollars(this.terrain, index)) * (this.mode.unlimitedMoney ? 0 : 1));
+    const errors = chk.ok ? [] : [ISSUE('locked', chk.reason ?? 'Cannot unlock area.')];
+    const toggle: ChunkToggle = { index, before: false, after: true };
+    const bundle: PatchBundle | null = chk.ok ? { label: 'Purchase city expansion', chunks: [toggle], costCents: cost, refundCents: 0, category: 'construction' } : null;
+    return this.makeBundlePreview(bundle, errors, []);
+  }
+
+  unlockChunk(index: number): BundlePreview & { committed: boolean } {
+    const prev = this.previewUnlockChunk(index);
+    if (!prev.ok || !prev.affordable) return { ...prev, committed: false };
+    this.commitBundle(prev);
+    this.pushEvent('area_unlocked', 'success', 'City area unlocked', `${unlockedChunkCount(this.terrain)} of ${this.terrain.unlocked.length} tiles available.`, { amountCents: -prev.netCostCents });
+    return { ...prev, committed: true };
+  }
+
+  private wrapSingle(
+    src: { ok: boolean; costCents: number; errors: ValidationIssue[]; warnings: ValidationIssue[] },
+    costCents: number,
+    refundCents: number,
+    bundle: PatchBundle | null,
+    category: PatchBundle['category'],
+    roadPlan?: RoadPlanResult,
+    buildingPreview?: PlacementPreview,
+    zonePreview?: ZonePreview,
+    terrainPreview?: TerrainBrushPreview,
+    infraPreview?: InfraPreview,
+  ): BundlePreview {
+    void category;
+    const net = Math.max(0, costCents - refundCents);
+    const affordable = this.economy.canAfford(net);
+    const errors = src.errors.slice();
+    if (src.ok && !affordable) errors.push(ISSUE('insufficient_funds', `Need ${fmt(net)} (treasury ${fmt(this.economy.balanceCents)}).`));
+    return {
+      ok: src.ok && affordable,
+      costCents,
+      refundCents,
+      netCostCents: net,
+      affordable,
+      errors,
+      warnings: src.warnings,
+      bundle,
+      roadPlan,
+      buildingPreview,
+      zonePreview,
+      terrainPreview,
+      infraPreview,
+    };
+  }
+
+  private makeBundlePreview(
+    bundle: PatchBundle | null,
+    errors: ValidationIssue[],
+    warnings: ValidationIssue[],
+    extra: Partial<Pick<BundlePreview, 'roadPlan' | 'buildingPreview' | 'zonePreview' | 'terrainPreview' | 'infraPreview'>> = {},
+  ): BundlePreview {
+    if (!bundle) {
+      return { ok: false, costCents: 0, refundCents: 0, netCostCents: 0, affordable: true, errors, warnings, bundle: null, ...extra };
+    }
+    const netCost = Math.max(0, bundle.costCents - bundle.refundCents);
+    const affordable = this.economy.canAfford(netCost);
+    const errs = errors.slice();
+    if (!affordable) errs.push(ISSUE('insufficient_funds', `Need ${fmt(netCost)} (treasury ${fmt(this.economy.balanceCents)}).`));
+    return {
+      ok: errs.length === 0,
+      costCents: bundle.costCents,
+      refundCents: bundle.refundCents,
+      netCostCents: netCost,
+      affordable,
+      errors: errs,
+      warnings,
+      bundle,
+      ...extra,
+    };
+  }
+
+  private commitBundle(prev: BundlePreview): CommandRecord | null {
+    if (!prev.bundle || !prev.ok || !prev.affordable) return null;
+    const b = prev.bundle;
+    if (!this.economy.chargeConstruction(this.tick, b.costCents, b.refundCents, b.category, b.label)) return null;
+    const netCash = this.mode.unlimitedMoney ? 0 : (b.refundCents - (this.mode.freeBuild ? 0 : b.costCents));
+    this.applyBundle(b, true);
+    const rec = this.history.push(this.tick, b, netCash);
+    const type: SimEventType = b.category === 'demolition' ? 'demolish' : b.category === 'landscaping' ? 'terrain' : b.zones ? 'zone' : b.roads && b.label.toLowerCase().includes('upgrade') ? 'upgrade' : 'build';
+    this.pushEvent(type, b.category === 'demolition' ? 'info' : 'success', b.label, netCash < 0 ? `Cost ${fmt(-netCash)}` : netCash > 0 ? `Refund ${fmt(netCash)}` : 'No city cost', { amountCents: netCash });
+    this.version++;
+    return rec;
+  }
+
+  private applyBundle(b: PatchBundle, forward: boolean): void {
+    if (b.chunks) {
+      for (const c of b.chunks) setChunkUnlocked(this.terrain, c.index, forward ? c.after : c.before);
+    }
+    if (b.terrain?.length) {
+      for (const p of forward ? b.terrain : b.terrain.slice().reverse()) applyTerrainPatch(this.terrain, p, forward);
+      this.roadChecker = this.buildings.makeCorridorChecker();
+      updateEdgeEnvironmentBlocks(this.roads, this.terrain, this.tick);
+    }
+    if (b.buildings?.length) {
+      for (const p of forward ? b.buildings : b.buildings.slice().reverse()) {
+        if (forward) {
+          for (const after of p.after) if (after === null) { /* handled per before below */ }
+          for (let i = 0; i < p.before.length; i++) {
+            if (p.after[i] === null) this.population.removeFromBuilding(p.before[i].id);
+          }
+        } else {
+          for (const after of p.after) if (after && !p.before.some((bf) => bf.id === after.id)) this.population.removeFromBuilding(after.id);
+        }
+        this.buildings.applyPatch(this.terrain, p, forward);
+      }
+    }
+    if (b.roads?.length) {
+      for (const p of forward ? b.roads : b.roads.slice().reverse()) this.applyRoadChange(p, forward);
+    }
+    if (b.infra?.length) {
+      for (const p of forward ? b.infra : b.infra.slice().reverse()) this.infra.applyPatch(p, forward);
+    }
+    if (b.zones?.length) {
+      for (const p of forward ? b.zones : b.zones.slice().reverse()) this.zones.applyPatch(p, forward);
+    }
+    this.utilities.invalidate();
+    this.solveUtilitiesNow();
+  }
+
+  private applyRoadChange(patch: RoadGraphPatch, forward: boolean): void {
+    this.traffic.prepareGraphPatch(patch);
+    applyRoadPatch(this.roads, patch, forward);
+    this.remapBuildingAccess();
+    this.net = buildLaneNetwork(this.roads);
+    // Swap router & pathfinder networks BEFORE handleGraphPatch(): it synchronously
+    // calls hooks.requestReroute() -> MobilityRouter.findRoute(net, graph), and the
+    // road graph has already been patched above. A stale lane network there makes
+    // A* dereference edgeIds that no longer exist in the graph (undo/redo crash).
+    this.router.setNetwork(this.net);
+    this.pathfinder.ensureNetwork(this.net);
+    this.traffic.handleGraphPatch(this.net);
+    this.roadChecker = this.buildings.makeCorridorChecker();
+  }
+
+  private remapBuildingAccess(): void {
+    const byOrigin = new Map<Id, RoadEdge[]>();
+    for (const e of this.roads.edges.values()) {
+      if (!e.origin) continue;
+      let list = byOrigin.get(e.origin.edgeId);
+      if (!list) { list = []; byOrigin.set(e.origin.edgeId, list); }
+      list.push(e);
+    }
+    for (const b of this.buildings.buildings.values()) {
+      if (!b.accessEdgeId) continue;
+      const direct = this.roads.edges.get(b.accessEdgeId);
+      if (direct && !direct.origin) {
+        b.accessS = clamp(b.accessS, 0, direct.length);
+        continue;
+      }
+      const list = byOrigin.get(b.accessEdgeId);
+      let hit: { edge: RoadEdge; s: number; span: number } | null = null;
+      if (list) {
+        for (const e of list) {
+          const o = e.origin!;
+          if (b.accessS >= o.s0 - 0.1 && b.accessS <= o.s1 + 0.1) {
+            const span = o.s1 - o.s0;
+            if (!hit || span < hit.span) {
+              hit = { edge: e, s: clamp(((b.accessS - o.s0) / Math.max(0.001, span)) * e.length, 0, e.length), span };
+            }
+          }
+        }
+      }
+      if (hit) {
+        b.accessEdgeId = hit.edge.id;
+        b.accessS = hit.s;
+      } else {
+        const near = nearestRoadEdge(this.roads, { x: b.x, z: b.z }, 42, (e) => !ROAD_DEFS[e.roadClass].highwayOnly && e.roadClass !== 'ramp');
+        if (near) {
+          b.accessEdgeId = near.edge.id;
+          b.accessS = near.s;
+        } else {
+          b.accessEdgeId = 0;
+          b.accessS = 0;
+        }
+      }
+    }
+  }
+
+  undo(): { ok: boolean; label?: string; error?: string } {
+    const rec = this.history.peekUndo();
+    if (!rec) return { ok: false, error: 'Nothing to undo.' };
+    if (rec.netCashCents < 0 && !this.economy.canAfford(-rec.netCashCents)) {
+      return { ok: false, error: `Undo requires ${fmt(-rec.netCashCents)} cash to reverse the refund.` };
+    }
+    const taken = this.history.takeUndo()!;
+    this.applyBundle(taken.bundle, false);
+    if (!this.mode.unlimitedMoney && taken.netCashCents !== 0) {
+      this.economy.ledger.postImmediate(this.tick, taken.ledgerCategory, -taken.netCashCents, `Undo: ${taken.bundle.label}`);
+    }
+    this.version++;
+    this.pushEvent('build', 'info', `Undid: ${taken.bundle.label}`, 'Previous state restored.');
+    return { ok: true, label: taken.bundle.label };
+  }
+
+  redo(): { ok: boolean; label?: string; error?: string } {
+    const rec = this.history.peekRedo();
+    if (!rec) return { ok: false, error: 'Nothing to redo.' };
+    if (rec.netCashCents > 0 && !this.economy.canAfford(rec.netCashCents)) {
+      return { ok: false, error: `Redo requires ${fmt(rec.netCashCents)} cash.` };
+    }
+    const taken = this.history.takeRedo()!;
+    this.applyBundle(taken.bundle, true);
+    if (!this.mode.unlimitedMoney && taken.netCashCents !== 0) {
+      this.economy.ledger.postImmediate(this.tick, taken.ledgerCategory, taken.netCashCents, `Redo: ${taken.bundle.label}`);
+    }
+    this.version++;
+    this.pushEvent('build', 'info', `Redid: ${taken.bundle.label}`, 'Command reapplied.');
+    return { ok: true, label: taken.bundle.label };
+  }
+
+  // ============================ TRANSIT / ECONOMY / POLICIES ============================
+
+  validateTransitLine(input: { id?: Id; mode: TransitMode; stops: Id[]; loop?: boolean; name?: string; fareCents?: number }): TransitPreview {
+    return this.transit.validateLine(input, { buildings: this.buildings, roads: this.roads, terrain: this.terrain, infra: this.infra, tick: this.tick });
+  }
+
+  saveTransitLine(input: { id?: Id; mode: TransitMode; stops: Id[]; loop?: boolean; name?: string; fareCents?: number; active?: boolean }): { ok: boolean; preview: TransitPreview; line: TransitLine | null } {
+    const { preview, line } = this.transit.upsertLine(
+      input,
+      { buildings: this.buildings, roads: this.roads, terrain: this.terrain, infra: this.infra, tick: this.tick },
+      () => this.allocId(),
+    );
+    if (line) {
+      this.pushEvent('transit', 'success', `${line.name} ${input.id ? 'updated' : 'opened'}`, `${line.stops.length} stops · up to ${line.maxVehicles} vehicles · fare ${fmt(line.fareCents)}.`, { targetKind: 'transitLine', targetId: line.id });
+      this.version++;
+    }
+    return { ok: preview.ok, preview, line };
+  }
+
+  removeTransitLine(id: Id): { ok: boolean } {
+    const line = this.transit.lines.get(id);
+    if (!line) return { ok: false };
+    const roadIds = this.transit.deleteLine(id);
+    for (const vid of roadIds) {
+      const v = this.traffic.vehicles.get(vid);
+      if (v) this.traffic.cancelVehicle(v, 'demolished');
+    }
+    this.pushEvent('transit', 'info', `${line.name} closed`, 'Waiting riders returned home; road vehicles retired.');
+    this.version++;
+    return { ok: true };
+  }
+
+  setTaxRate(key: keyof TaxRates, pct: number): void {
+    this.economy.taxRates[key] = clamp(Math.round(pct * 10) / 10, 0, 30);
+    this.refreshDemand();
+    this.pushEvent('budget', 'info', 'Tax rate updated', `${key.toUpperCase()} tax set to ${this.economy.taxRates[key].toFixed(1)}%.`);
+  }
+
+  setServiceBudget(dept: ServiceDepartment, pct: number): void {
+    this.economy.serviceBudgets[dept] = clamp(Math.round(pct), 50, 150);
+    this.utilities.invalidate();
+    this.solveUtilitiesNow();
+    this.pushEvent('budget', 'info', 'Service budget updated', `${dept} budget set to ${this.economy.serviceBudgets[dept]}%.`);
+  }
+
+  takeLoan(tierIndex: number): { ok: boolean; error?: string } {
+    const r = this.economy.takeLoan(tierIndex, this.allocId(), this.tick);
+    if (!r.ok || !r.event) return { ok: false, error: r.error };
+    this.emitEconomyEvent(r.event);
+    return { ok: true };
+  }
+
+  repayLoan(id: Id): { ok: boolean; error?: string } {
+    const r = this.economy.repayLoanEarly(id, this.tick);
+    if (!r.ok) return r;
+    this.pushEvent('loan', 'success', 'Loan repaid early', `Loan #${id} settled with no early-repayment penalty.`);
+    return { ok: true };
+  }
+
+  setSpeed(index: number): void {
+    this.speedIndex = clamp(Math.round(index), 0, TICKS_PER_SECOND.length - 1);
+  }
+
+  togglePause(): void {
+    this.speedIndex = this.speedIndex === 0 ? 1 : 0;
+  }
+
+  setOverlay(id: OverlayId): void {
+    this.activeOverlay = id;
+  }
+
+  setDisasterFrequency(freq: DisasterFrequency): void {
+    this.disasters.frequency = freq;
+    this.config.disasters = freq;
+  }
+
+  triggerDisaster(kind: DisasterKind, at?: { x: number; z: number }): boolean {
+    if (!this.mode.allUnlocked && this.mode.id !== 'career' && kind !== 'fire') {
+      // Still allow manual emergency drill in career for fire; sandbox/creative allow all.
+    }
+    const d = this.disasters.trigger(kind, {
+      tick: this.tick, buildings: this.buildings, roads: this.roads, terrain: this.terrain,
+      weather: this.weather, rng: this.rng, alloc: () => this.allocId(), host: this.services,
+    }, at);
+    if (d) {
+      this.pushEvent(kind === 'fire' ? 'fire_started' : kind === 'accident' ? 'accident' : 'disaster', 'danger', d.label, 'Manual trigger.', { x: d.x, z: d.z, buildingId: d.buildingId || undefined, edgeId: d.edgeId || undefined, disaster: kind });
+      return true;
+    }
+    return false;
+  }
+
+  // ============================ FIXED-TICK SIMULATION ============================
+
+  advanceRealSeconds(dtSeconds: number, maxTicks = 16): number {
+    const tps = TICKS_PER_SECOND[this.speedIndex] ?? 0;
+    if (tps <= 0 || dtSeconds <= 0) return 0;
+    this._tickAcc = Math.min(this._tickAcc + dtSeconds * tps, maxTicks);
+    const n = Math.min(maxTicks, Math.floor(this._tickAcc));
+    if (n > 0) {
+      this._tickAcc -= n;
+      this.step(n);
+    }
+    return n;
+  }
+
+  private _tickAcc = 0;
+
+  /** Fractional progress toward the next fixed tick (for render interpolation). */
+  get tickAlpha(): number {
+    return (TICKS_PER_SECOND[this.speedIndex] ?? 0) > 0 ? Math.min(1, Math.max(0, this._tickAcc)) : 1;
+  }
+
+  step(count = 1): void {
+    for (let k = 0; k < count; k++) this.stepOne();
+  }
+
+  private stepOne(): void {
+    this.tick++;
+    const tick = this.tick;
+    this.traffic.surfaceSpeedMult = weatherSpeedMultiplier(this.weather);
+
+    // 1. Calendar & atmosphere.
+    const wChange = stepWeather(this.weather, this.rng, tick, this.config.seed);
+    if (wChange.changed && tick % 30 === 0) {
+      this.pushEvent('weather', 'info', `Weather: ${this.weather.kind}`, `${Math.round(this.weather.temperatureC)}°C · wind ${Math.round(this.weather.wind01 * 100)}%.`);
+    }
+
+    // 2. Utilities & waste (network solve every 6 ticks or after edits; waste each tick).
+    if (tick % 6 === 0) this.solveUtilitiesNow();
+    this.wasteThisTick = this.utilities.stepWaste(this.buildings, this.economy.serviceBudgets, this.mode.freeUpkeep).recyclingCents;
+    this.utilities.updateServiceCoverageSlice(this.buildings, this.economy.serviceBudgets, this.weather.night01, this.population.totals.unemploymentRate);
+
+    // 3. Environment fields, demand & private growable development.
+    this.zones.updateFieldsSlice(this.buildings, this.roads, this.terrain);
+    if (tick % 24 === 0) {
+      this.refreshDemand();
+      const dev = this.zones.stepGrowth({
+        t: this.terrain,
+        roads: this.roads,
+        buildings: this.buildings,
+        rng: this.rng,
+        tick,
+        alloc: () => this.allocId(),
+        maxMilestone: this.maxMilestone,
+        mode: this.mode.id,
+        attempts: 6,
+        buildTimeMult: this.mode.buildTimeMult,
+      });
+      for (const p of dev.spawned) this.buildings.applyPatch(this.terrain, p, true);
+      for (const p of dev.upgraded) this.buildings.applyPatch(this.terrain, p, true);
+      if (dev.spawned.length || dev.upgraded.length) this.utilities.invalidate();
+    }
+
+    // 4. Construction, wear, abandonment & collapse.
+    if (tick % 6 === 0) {
+      for (const ev of this.buildings.stepConstruction(tick, this.mode.buildTimeMult)) {
+        const b = this.buildings.buildings.get(ev.id);
+        if (!b) continue;
+        const def = getBuildingDef(b.defId);
+        if (ev.kind === 'abandoned') {
+          this.pushEvent('building_abandoned', 'warning', `${def.name} abandoned`, 'Restore utilities, lower local taxes or improve services to attract occupants back.', { x: b.x, z: b.z, targetKind: 'building', targetId: b.id });
+        } else if (ev.kind === 'collapsed') {
+          this.population.removeFromBuilding(b.id);
+          this.pushEvent('building_damaged', 'danger', `${def.name} collapsed`, 'Structural damage reached 100%. Clear the rubble or rebuild.', { x: b.x, z: b.z, targetKind: 'building', targetId: b.id });
+        }
+      }
+    }
+
+    // 5. Demography, employment, education & happiness.
+    if (tick % 12 === 0) {
+      const prevDeaths = this.population.totals.deaths;
+      this.population.stepDemography({
+        buildings: this.buildings,
+        rng: this.rng,
+        tick,
+        resDemand: this.zones.demand.res,
+        taxRes: this.economy.taxRates.res,
+      });
+      void prevDeaths;
+      this.population.updateHappiness(this.buildings, this.economy.taxRates.res, (this.economy.taxRates.com + this.economy.taxRates.ind + this.economy.taxRates.off) / 3, this.population.totals.unemploymentRate);
+      this.applyBuildingProblems();
+    }
+
+    // 6. Citizen schedules & transit.
+    this.population.stepSchedules({
+      buildings: this.buildings,
+      host: this,
+      rng: this.rng,
+      tick,
+      hourOfDay: this.weather.hourOfDay,
+      checksPerTick: Math.min(96, Math.max(24, Math.ceil(this.population.totals.citizens / 40))),
+    });
+    const tr = this.transit.step({
+      tick,
+      buildings: this.buildings,
+      roads: this.roads,
+      terrain: this.terrain,
+      infra: this.infra,
+      zones: this.zones,
+      host: this,
+      alloc: () => this.allocId(),
+      deliverCitizens: (ids, bid, t, mode) => this.population.completeTrip(ids, bid, t, mode),
+    });
+    if (tr.fareCents > 0) this.economy.accrue('fares', 'fares', tr.fareCents, 'Transit fares', 'transit');
+    this.lastTransitUpkeepDollars = tr.upkeepCentsPerMonth / 100;
+    if (this.transit.totalCargoTonnesMoved > 0) {
+      this.exportedTonnesThisTick = this.transit.totalCargoTonnesMoved;
+      this.transit.totalCargoTonnesMoved = 0;
+    } else {
+      this.exportedTonnesThisTick = 0;
+    }
+
+    // 7. Disasters & emergency/routine service fleets.
+    let shelterCap = 0;
+    for (const b of this.buildings.buildings.values()) {
+      const def = getBuildingDef(b.defId);
+      if (def.service === 'shelter' && isOperational(b) && b.powered) shelterCap++;
+    }
+    for (const note of this.disasters.step({
+      tick,
+      buildings: this.buildings,
+      roads: this.roads,
+      terrain: this.terrain,
+      weather: this.weather,
+      rng: this.rng,
+      host: this.services,
+      alloc: () => this.allocId(),
+      shelters: shelterCap,
+    })) {
+      if (note.type === 'building_damaged' && note.buildingId) this.population.removeFromBuilding(note.buildingId);
+      this.pushEvent(note.type, note.severity, note.title, note.detail, {
+        x: note.x, z: note.z,
+        targetKind: note.buildingId ? 'building' : note.edgeId ? 'road' : undefined,
+        targetId: note.buildingId || note.edgeId || undefined,
+        disaster: note.disaster,
+      });
+    }
+    this.services.step(tick, this.economy.serviceBudgets);
+
+    // 8. Route planning & gap-safe traffic movement.
+    this.pathfinder.processQueue(this.net, this.roads, tick);
+    this.traffic.step(tick);
+    this.services.stepWorking(tick, this.economy.serviceBudgets);
+
+    // 9. Economy, monthly close & missions.
+    let parked = 0;
+    for (const n of this.parkedCarsByBuilding.values()) parked += n;
+    this.economy.accrueTickFlows({
+      tick,
+      buildings: this.buildings,
+      roads: this.roads,
+      infra: this.infra,
+      utilities: this.utilities.totals,
+      pop: this.population.totals,
+      transitUpkeepDollarsMonth: this.lastTransitUpkeepDollars,
+      parkedVehicles: parked,
+      exportedTonnes: this.exportedTonnesThisTick,
+    });
+    if (tick % TICKS_PER_HOUR === 0) {
+      this.economy.flushHourly(tick);
+      this.checkUtilityAlerts();
+    }
+    if (tick % TICKS_PER_MONTH === 0) {
+      const u = this.utilities.totals;
+      this.economy.lastGreenShare = u.powerUsedKw > 0 ? clamp01(u.greenPowerKw / Math.max(1, u.powerUsedKw)) : 1;
+      this.economy.lastPollution = this.zones.pollution.reduce((s, v) => s + v, 0) / this.zones.pollution.length;
+      for (const ev of this.economy.closeMonth(tick, this.population.totals, this.weather.month, this.weather.year)) this.emitEconomyEvent(ev);
+    }
+    if (tick % 60 === 0) {
+      let zoned = 0;
+      for (let i = 0; i < this.zones.zone.length; i++) if (this.zones.zone[i] !== ZONE.NONE) zoned++;
+      const u = this.utilities.totals;
+      const cov = u.consumerBuildings > 0 ? (Math.min(u.poweredBuildings, u.wateredBuildings) / u.consumerBuildings) * 100 : 0;
+      let busStops = 0;
+      for (const l of this.transit.lines.values()) if (l.active && l.mode === 'bus') busStops = Math.max(busStops, l.stops.length);
+      for (const ev of this.economy.evaluateMissions({
+        tick, roadMeters: this.currentRoadMeters(), zonedCells: zoned, utilCoveragePct: cov, pop: this.population.totals, busStopsOnActiveLines: busStops,
+      })) this.emitEconomyEvent(ev);
+    }
+
+    if (tick % 30 === 0) updateEdgeEnvironmentBlocks(this.roads, this.terrain, tick);
+  }
+
+  private solveUtilitiesNow(): void {
+    this.lastBuildingsVersion = this.buildings.version;
+    this.lastInfraVersion = this.infra.version;
+    this.utilities.solveNetworks(this.buildings, this.infra, this.utilityEnv());
+  }
+
+  private emitEconomyEvent(ev: EconomyEvent): void {
+    const type: SimEventType = ev.kind === 'milestone' ? 'milestone' : ev.kind === 'loan' ? 'loan' : ev.kind === 'mission' ? 'mission' : 'budget';
+    const sev = ev.kind === 'milestone' || ev.kind === 'mission' || ev.kind === 'challenge' ? 'success' : ev.kind === 'loan' ? 'money' : 'info';
+    this.pushEvent(type, sev, ev.title, ev.detail, { amountCents: ev.amountCents });
+  }
+
+  private checkUtilityAlerts(): void {
+    const u = this.utilities.totals;
+    const powShort = u.powerDemandKw > 1 && u.powerUsedKw < u.powerDemandKw * 0.9;
+    const watShort = u.waterDemandM3Day > 1 && u.waterUsedM3Day < u.waterDemandM3Day * 0.9;
+    const sewShort = u.sewageLoadM3Day > 1 && u.sewageTreatedM3Day < u.sewageLoadM3Day * 0.88;
+    const check = (key: 'power' | 'water' | 'sewage', short: boolean, msg: string) => {
+      if (short && !this.lastShortage[key]) this.pushEvent('utility_shortage', 'warning', `${msg} shortage`, 'Add capacity or connect disconnected facilities.');
+      else if (!short && this.lastShortage[key]) this.pushEvent('utility_restored', 'success', `${msg} supply restored`, 'Demand is now being met.');
+      this.lastShortage[key] = short;
+    };
+    check('power', powShort, 'Electricity');
+    check('water', watShort, 'Water');
+    check('sewage', sewShort, 'Sewage treatment');
+  }
+
+  private applyBuildingProblems(): void {
+    for (const b of this.buildings.buildings.values()) {
+      this.buildings.clearProblems(b);
+      if (b.status === 'rubble') { this.buildings.addProblem(b, 'rubble'); continue; }
+      const def = getBuildingDef(b.defId);
+      if (b.status === 'abandoned') this.buildings.addProblem(b, 'abandoned');
+      if (b.fire > 0) this.buildings.addProblem(b, 'fire');
+      if (b.damage >= 65) this.buildings.addProblem(b, 'damaged');
+      if (def.requiresRoad && (!b.accessEdgeId || !this.roads.edges.has(b.accessEdgeId))) this.buildings.addProblem(b, 'no_road');
+      if (def.powerKw < -2 && !b.powered) this.buildings.addProblem(b, b.powerRatio > 0.08 ? 'brownout' : 'no_power');
+      if (def.waterM3Day < -1 && !b.watered) this.buildings.addProblem(b, 'no_water');
+      if (def.sewageM3Day < -1 && !b.sewaged) this.buildings.addProblem(b, 'sewage_backup');
+      if (def.garbageKgDay > 0 && b.wasteKg > Math.max(150, def.garbageKgDay * 5)) this.buildings.addProblem(b, 'garbage');
+      if (b.crime > 0.55) this.buildings.addProblem(b, 'crime');
+      if (b.pollution > 55 && def.taxClass === 'res') this.buildings.addProblem(b, 'pollution');
+      if (def.jobs.some((j) => j > 0) && b.workers < 2 && this.population.totals.citizens > 20) this.buildings.addProblem(b, 'no_workers');
+    }
+  }
+
+  private refreshDemand(): void {
+    const p = this.population.totals;
+    let resCap = 0, comJobs = 0, comW = 0, indJobs = 0, indW = 0, offJobs = 0, offW = 0;
+    let powered = 0, watered = 0, cons = 0;
+    for (const b of this.buildings.buildings.values()) {
+      if (b.status === 'rubble') continue;
+      const def = getBuildingDef(b.defId);
+      const m = b.level === 3 ? 2.5 : b.level === 2 ? 1.65 : 1;
+      if (def.residents > 0) resCap += def.residents * m;
+      const jm = def.jobs.map((x) => x * m);
+      const jt = jm[0] + jm[1] + jm[2] + jm[3];
+      if (def.taxClass === 'com') { comJobs += jt; comW += b.workers; }
+      else if (def.taxClass === 'ind') { indJobs += jt; indW += b.workers; }
+      else if (def.taxClass === 'off') { offJobs += jt; offW += b.workers; }
+      if (def.powerKw < -2) {
+        cons++;
+        if (b.powered) powered++;
+        if (b.watered || def.waterM3Day >= 0) watered++;
+      }
+    }
+    const edu2plus = p.workforce > 0 ? clamp01((p.edu2 + p.edu3) / Math.max(1, p.adults + p.seniors)) : 0.25;
+    const edu3 = p.workforce > 0 ? clamp01(p.edu3 / Math.max(1, p.adults + p.seniors)) : 0.1;
+    const goods = clamp((indW * 1.4 + (comJobs === 0 ? 20 : 0) - comW * 0.9) / Math.max(20, comW + 10), -1, 1);
+    const d = computeDemand({
+      population: p.citizens,
+      workforce: p.workforce,
+      employed: p.employed,
+      resCapacity: Math.round(resCap),
+      comJobs: Math.round(comJobs),
+      comWorkers: comW,
+      indJobs: Math.round(indJobs),
+      indWorkers: indW,
+      offJobs: Math.round(offJobs),
+      offWorkers: offW,
+      avgHappiness: p.avgHappiness,
+      avgLandValue: this.zones.landValueAvg(),
+      poweredRatio: cons ? powered / cons : 1,
+      wateredRatio: cons ? watered / cons : 1,
+      educatedShare: edu2plus,
+      universityShare: edu3,
+      taxRes: this.economy.taxRates.res,
+      taxCom: this.economy.taxRates.com,
+      taxInd: this.economy.taxRates.ind,
+      taxOff: this.economy.taxRates.off,
+      unemployment: p.unemploymentRate,
+      goodsBalance: goods,
+      mode: this.mode.id,
+    });
+    this.zones.demand = { ...d, updatedTick: this.tick };
+  }
+
+  currentRoadMeters(): number {
+    let m = 0;
+    for (const e of this.roads.edges.values()) m += e.length;
+    return m;
+  }
+
+  // ============================ HOST ADAPTERS ============================
+
+  distanceBetween(a: Id, b: Id): number {
+    const ba = this.buildings.buildings.get(a);
+    const bb = this.buildings.buildings.get(b);
+    if (!ba || !bb) return 400;
+    if (ba.accessEdgeId && bb.accessEdgeId) {
+      const ea = this.roads.edges.get(ba.accessEdgeId);
+      const eb = this.roads.edges.get(bb.accessEdgeId);
+      if (ea && eb) return sampleDist(ea, ba.accessS, eb, bb.accessS);
+    }
+    // Dangling curb reference (e.g. road just demolished): Euclidean distance, never a fake origin edge.
+    return Math.hypot(ba.x - bb.x, ba.z - bb.z);
+  }
+
+  hasTransitOption(from: Id, to: Id): boolean {
+    return this.transit.hasOption(this.buildings, from, to);
+  }
+
+  requestTransit(citizenId: Id, from: Id, to: Id, purpose: TripPurpose): boolean {
+    const ok = this.transit.requestRide(citizenId, from, to, purpose, this.buildings, this.tick);
+    if (ok) {
+      // Citizen is walking to the real assigned stop; mark queued so scheduler doesn't double-book.
+      const stopId = this.transit.lastRideStopId ?? 0;
+      this.population.onTripDispatched([citizenId], 0, stopId, from, to, purpose);
+    }
+    return ok;
+  }
+
+  parkingAvailableAt(buildingId: Id): boolean {
+    const b = this.buildings.buildings.get(buildingId);
+    if (!b) return false;
+    const used = this.parkedCarsByBuilding.get(buildingId) ?? 0;
+    return used < Math.max(2, parkingCapacity(b));
+  }
+
+  dispatchRoadTrip(req: TripRequest): boolean {
+    const fromB = this.buildings.buildings.get(req.fromBuilding);
+    const toB = this.buildings.buildings.get(req.toBuilding);
+    if (!fromB || !toB || !fromB.accessEdgeId || !toB.accessEdgeId) return false;
+    if (!this.roads.edges.has(fromB.accessEdgeId) || !this.roads.edges.has(toB.accessEdgeId)) return false;
+    const usesParking = req.kind === 'car' || req.kind === 'motorcycle';
+    if (usesParking && (!this.parkingAvailableAt(req.fromBuilding) || !this.parkingAvailableAt(req.toBuilding)) && req.kind === 'car') return false;
+
+    const fromCurb: CurbTarget = { edgeId: fromB.accessEdgeId, worldS: fromB.accessS, side: fromB.accessSide || -1 };
+    const toCurb: CurbTarget = { edgeId: toB.accessEdgeId, worldS: toB.accessS, side: toB.accessSide || -1 };
+    let spawned = false;
+    const ok = this.router.request({
+      kind: req.kind,
+      from: fromCurb,
+      to: toCurb,
+      homeBuildingId: req.fromBuilding,
+      destBuildingId: req.toBuilding,
+      passengers: req.citizenIds.slice(),
+      priority: 2,
+      onSpawned: (vid) => {
+        spawned = true;
+        this.population.onTripDispatched(req.citizenIds, vid, 0, req.fromBuilding, req.toBuilding, req.purpose);
+        if (usesParking) {
+          this.parkedCarsByBuilding.set(req.fromBuilding, (this.parkedCarsByBuilding.get(req.fromBuilding) ?? 0) + 1);
+          this.parkedCarsByBuilding.set(req.toBuilding, (this.parkedCarsByBuilding.get(req.toBuilding) ?? 0) + 1);
+          fromB.parkingUsed = this.parkedCarsByBuilding.get(req.fromBuilding) ?? 0;
+          toB.parkingUsed = this.parkedCarsByBuilding.get(req.toBuilding) ?? 0;
+        }
+        this.tripMeta.set(vid, { fromBuilding: req.fromBuilding, toBuilding: req.toBuilding, kind: req.kind, reservedOriginParking: usesParking });
+      },
+    }, this.tick);
+    return ok && spawned;
+  }
+
+  dispatchRoadShuttle(line: TransitLine, fromStop: Id, toStop: Id, nextIndex: number, dir: 1 | -1, kind: VehicleKind): Id | null {
+    void nextIndex;
+    void dir;
+    const a = this.buildings.buildings.get(fromStop);
+    const b = this.buildings.buildings.get(toStop);
+    if (!a || !b || !a.accessEdgeId || !b.accessEdgeId) return null;
+    let spawnedId: Id | null = null;
+    this.router.request({
+      kind,
+      from: { edgeId: a.accessEdgeId, worldS: a.accessS, side: a.accessSide || -1 },
+      to: { edgeId: b.accessEdgeId, worldS: b.accessS, side: b.accessSide || -1 },
+      lineId: line.id,
+      homeBuildingId: fromStop,
+      destBuildingId: toStop,
+      priority: 1,
+      onSpawned: (vid) => {
+        spawnedId = vid;
+        this.shuttlePassengers.set(vid, []);
+        this.tripMeta.set(vid, { fromBuilding: fromStop, toBuilding: toStop, kind, reservedOriginParking: false, shuttle: true });
+      },
+    }, this.tick);
+    return spawnedId;
+  }
+
+  notifyRoadShuttleArrived(_vehicleId: Id): void {
+    // Handled synchronously in handleVehicleArrive.
+  }
+
+  private handleVehicleArrive(v: Vehicle): void {
+    // 1. Service fleet task?
+    if (v.serviceTaskId) {
+      const keep = this.services.onVehicleArrived(v.id, this.tick, this.economy.serviceBudgets);
+      if (keep) { v.active = true; v.docked = true; v.speed = 0; } // parked on scene until stepWorking re-routes home/next stop.
+      return;
+    }
+
+    // 2. Transit shuttle (bus / tram).
+    const list = this.shuttlePassengers.get(v.id);
+    if (v.lineId && list) {
+      const res = this.transit.handleRoadShuttleArrival(
+        v.id,
+        list,
+        { tick: this.tick, buildings: this.buildings, roads: this.roads, terrain: this.terrain, infra: this.infra, zones: this.zones },
+        this,
+        (ids, bid, t, mode) => this.population.completeTrip(ids, bid, t, mode),
+      );
+      if (res.fareCents > 0) this.economy.accrue('fares', 'fares', res.fareCents, 'Transit fares', 'transit');
+      const line = this.transit.lines.get(v.lineId);
+      if (res.keepVehicle && line && res.nextStop) {
+        const dest = this.buildings.buildings.get(res.nextStop);
+        if (dest && dest.accessEdgeId && this.router.reroute(v.id, { edgeId: dest.accessEdgeId, worldS: dest.accessS, side: dest.accessSide || -1 }, this.tick)) {
+          v.active = true;
+          v.state = 'driving';
+          v.destBuildingId = res.nextStop;
+          return;
+        }
+      }
+      if (line) line.roadVehicleIds = line.roadVehicleIds.filter((x) => x !== v.id);
+      this.transit.roadAssignments.delete(v.id);
+      this.shuttlePassengers.delete(v.id);
+      if (list.length) this.population.completeTrip(list.map((p) => p.citizenId), v.destBuildingId, this.tick, v.kind);
+      this.tripMeta.delete(v.id);
+      return;
+    }
+
+    // 3. Citizen trip.
+    const meta = this.tripMeta.get(v.id);
+    if (v.passengers.length) {
+      this.population.completeTrip(v.passengers, v.destBuildingId, this.tick, v.kind);
+      this.applyTripSideEffects(v.passengers, v.destBuildingId);
+    }
+    if (meta) {
+      if (meta.reservedOriginParking) {
+        const fromB = this.buildings.buildings.get(meta.fromBuilding);
+        if (fromB) {
+          const n = Math.max(0, (this.parkedCarsByBuilding.get(fromB.id) ?? 0) - 1);
+          this.parkedCarsByBuilding.set(fromB.id, n);
+          fromB.parkingUsed = n;
+        }
+      }
+      this.tripMeta.delete(v.id);
+    }
+  }
+
+  private applyTripSideEffects(citizenIds: readonly Id[], destId: Id): void {
+    const b = this.buildings.buildings.get(destId);
+    if (!b) return;
+    const def = getBuildingDef(b.defId);
+    if (def.taxClass === 'com') {
+      // Shoppers purchase goods; commercial turnover improves when industrial supply is healthy.
+      b.happiness = clamp(b.happiness + Math.min(2, citizenIds.length * 0.3), 0, 100);
+      this.goodsStock = Math.max(0, this.goodsStock - citizenIds.length * 0.05);
+    } else if (def.category === 'health') {
+      for (const cid of citizenIds) {
+        const i = cid - 1;
+        if (this.population.active[i]) this.population.health[i] = clamp(this.population.health[i] + 10, 0, 100);
+      }
+    }
+  }
+
+  private handleVehicleCancel(v: Vehicle, reason: 'demolished' | 'unreachable' | 'watchdog'): void {
+    if (v.serviceTaskId) this.services.onVehicleCancelled(v.id, reason);
+    const list = this.shuttlePassengers.get(v.id);
+    if (list) {
+      if (list.length) {
+        const fallback = this.nearestCurbBuilding(v.x, v.z) || v.homeBuildingId;
+        this.population.completeTrip(list.map((p) => p.citizenId), fallback, this.tick, v.kind);
+      }
+      this.shuttlePassengers.delete(v.id);
+      const line = this.transit.lines.get(v.lineId);
+      if (line) line.roadVehicleIds = line.roadVehicleIds.filter((x) => x !== v.id);
+      this.transit.roadAssignments.delete(v.id);
+    } else if (v.passengers.length) {
+      const fallback = this.nearestCurbBuilding(v.x, v.z) || v.homeBuildingId;
+      this.population.abortTrip(v.passengers, fallback, this.tick);
+    }
+    const meta = this.tripMeta.get(v.id);
+    if (meta) {
+      if (meta.reservedOriginParking) {
+        for (const bid of [meta.fromBuilding, meta.toBuilding]) {
+          const n = Math.max(0, (this.parkedCarsByBuilding.get(bid) ?? 0) - 1);
+          this.parkedCarsByBuilding.set(bid, n);
+          const b = this.buildings.buildings.get(bid);
+          if (b) b.parkingUsed = n;
+        }
+      }
+      this.tripMeta.delete(v.id);
+    }
+  }
+
+  private handleReroute(v: Vehicle, urgent: boolean): boolean {
+    void urgent;
+    let curb: CurbTarget | null = null;
+    if (v.serviceTaskId) {
+      const tid = this.services.byVehicle.get(v.id);
+      const t = tid ? this.services.tasks.get(tid) : undefined;
+      const targetB = t ? this.buildings.buildings.get(t.targetBuildingId) : undefined;
+      if (targetB && targetB.accessEdgeId) curb = { edgeId: targetB.accessEdgeId, worldS: targetB.accessS, side: targetB.accessSide || -1 };
+      else if (t?.targetEdgeId && this.roads.edges.has(t.targetEdgeId)) curb = { edgeId: t.targetEdgeId, worldS: t.worldS, side: t.dir === 0 ? -1 : 1 };
+    } else if (v.lineId && this.shuttlePassengers.has(v.id)) {
+      const asg = this.transit.roadAssignments.get(v.id);
+      const sb = asg ? this.buildings.buildings.get(asg.toStop) : undefined;
+      if (sb && sb.accessEdgeId) curb = { edgeId: sb.accessEdgeId, worldS: sb.accessS, side: sb.accessSide || -1 };
+    } else {
+      const db = this.buildings.buildings.get(v.destBuildingId);
+      if (db && db.accessEdgeId) curb = { edgeId: db.accessEdgeId, worldS: db.accessS, side: db.accessSide || -1 };
+    }
+    if (!curb) {
+      // Try last lane on current route if still present.
+      const last = v.route.length ? this.net.lanes[v.route[v.route.length - 1]] : undefined;
+      if (last) return this.router.reroute(v.id, { edgeId: last.edgeId, worldS: v.targetS, side: -1 }, this.tick);
+      return false;
+    }
+    return this.router.reroute(v.id, curb, this.tick);
+  }
+
+  private nearestCurbBuilding(x: number, z: number): Id {
+    let best: Id = 0;
+    let bd = 90;
+    for (const b of this.buildings.queryAabb(x - 90, z - 90, x + 90, z + 90)) {
+      if (!b.accessEdgeId || b.status === 'rubble') continue;
+      const d = Math.hypot(b.x - x, b.z - z);
+      if (d < bd) { bd = d; best = b.id; }
+    }
+    return best;
+  }
+
+  // ============================ QUERIES / HUD / INSPECTORS ============================
+
+  hudSummary() {
+    const p = this.population.totals;
+    const u = this.utilities.totals;
+    const proj = this.economy.monthlyProjectionCents();
+    return {
+      cityName: this.config.cityName,
+      tick: this.tick,
+      day: this.weather.day,
+      month: this.weather.month,
+      year: this.weather.year,
+      hourOfDay: this.weather.hourOfDay,
+      season: this.weather.season,
+      weather: this.weather.kind,
+      temperatureC: this.weather.temperatureC,
+      speedIndex: this.speedIndex,
+      balanceCents: this.economy.balanceCents,
+      monthlyNetCents: this.economy.history.length ? this.economy.lastMonthNetCents : proj.net,
+      population: p.citizens,
+      households: p.households,
+      happiness: p.avgHappiness,
+      unemployment: p.unemploymentRate,
+      milestoneIndex: this.economy.milestoneIndex,
+      demand: this.zones.demand,
+      power: { usedKw: u.powerUsedKw, demandKw: u.powerDemandKw, capKw: u.powerCapacityKw },
+      water: { used: u.waterUsedM3Day, demand: u.waterDemandM3Day, cap: u.waterCapacityM3Day },
+      sewage: { treated: u.sewageTreatedM3Day, load: u.sewageLoadM3Day, cap: u.sewageCapacityM3Day },
+      waste: { storedTonnes: u.wasteStoredTonnes, capTonnes: u.wasteCapacityTonnes, generatedKgDay: u.wasteGeneratedKgDay },
+      traffic: {
+        vehicles: this.traffic.stats.activeRoadVehicles,
+        pedestrians: this.traffic.stats.activePedestrians,
+        congestion: this.traffic.stats.congestionIndex,
+        avgSpeedKmh: this.traffic.stats.avgSpeedKmh,
+      },
+      alerts: this.events.unreadAlerts,
+      activeDisasters: this.disasters.active.length,
+      unlockedChunks: unlockedChunkCount(this.terrain),
+      totalChunks: this.terrain.unlocked.length,
+      canUndo: this.history.canUndo,
+      canRedo: this.history.canRedo,
+      debtCents: this.economy.totalDebtCents,
+      mode: this.mode.id,
+      challenge: this.economy.challenge,
+    };
+  }
+
+  inspectBuilding(id: Id): Record<string, unknown> | null {
+    const b = this.buildings.buildings.get(id);
+    if (!b) return null;
+    const def = getBuildingDef(b.defId);
+    const door = frontDoorPoint(b);
+    return {
+      id: b.id, defId: b.defId, name: def.name, category: def.category, description: def.description,
+      level: b.level, status: b.status, growable: b.growable, condition: b.condition, damage: b.damage, fire: b.fire,
+      occupants: b.occupancy, residentCap: def.residents, workers: b.workers,
+      jobCap: def.jobs.reduce((s, j) => s + j, 0),
+      powered: b.powered, powerRatio: b.powerRatio, watered: b.watered, sewaged: b.sewaged,
+      wasteKg: b.wasteKg, happiness: b.happiness, crime: b.crime, landValue: b.landValue,
+      coverage: { education: b.eduCoverage, health: b.healthCoverage, police: b.policeCoverage, fire: b.fireCoverage, parks: b.parkCoverage, transit: b.transitCoverage, internet: b.internet },
+      problems: b.problems.slice(),
+      door,
+      district: this.zones.districts.get(b.districtId)?.name ?? 'None',
+      upkeepPerMonth: def.upkeep,
+    };
+  }
+
+  inspectRoad(id: Id): Record<string, unknown> | null {
+    const e = this.roads.edges.get(id);
+    if (!e) return null;
+    const def = ROAD_DEFS[e.roadClass];
+    return {
+      id: e.id, name: def.name, roadClass: e.roadClass, lengthM: e.length, elevation: e.elevation,
+      lanes: `${def.lanesFwd} / ${def.lanesBack}`, speedKmh: e.rules.speedKmh, condition: e.condition,
+      vehicles: e.vehicleCount, avgSpeedKmh: e.avgSpeedKmh, congestion: e.congestion,
+      blockages: e.blockages.map((b) => ({ reason: b.reason, dir: b.dir, lane: b.lane, untilTick: b.untilTick })),
+      rules: e.rules, addons: e.addons, spans: e.spans.map((s) => s.kind),
+    };
+  }
+
+  inspectVehicle(id: Id): Record<string, unknown> | null {
+    const v = this.traffic.vehicles.get(id);
+    if (!v) return null;
+    return {
+      id: v.id, kind: v.kind, speedMps: v.speed, desiredSpeed: v.desiredSpeed,
+      passengers: v.passengers.length, capacity: v.capacity, state: v.state,
+      stoppedTicks: v.stoppedTicks, noProgressTicks: v.noProgressTicks,
+      distanceM: v.totalDistanceM, lineId: v.lineId, serviceTaskId: v.serviceTaskId,
+    };
+  }
+
+  pickAt(x: number, z: number): { kind: 'vehicle' | 'building' | 'road' | 'infra' | 'none'; id: Id } {
+    let bestV: Id = 0;
+    let bestVD = 9;
+    for (const vid of this.traffic.activeList) {
+      const v = this.traffic.vehicles.get(vid)!;
+      if (!v.active || v.kind === 'pedestrian') continue;
+      const d = Math.hypot(v.x - x, v.z - z);
+      if (d < bestVD) { bestVD = d; bestV = v.id; }
+    }
+    if (bestV) return { kind: 'vehicle', id: bestV };
+    const ci = cellIndex(worldToCellX(x), worldToCellZ(z));
+    if (ci >= 0 && ci < this.buildings.cellBuilding.length) {
+      const bid = this.buildings.cellBuilding[ci];
+      if (bid && this.buildings.buildings.has(bid)) return { kind: 'building', id: bid };
+    }
+    for (const b of this.buildings.queryAabb(x - 12, z - 12, x + 12, z + 12)) {
+      const def = getBuildingDef(b.defId);
+      const c = Math.cos(-b.angle), s = Math.sin(-b.angle);
+      const lx = (x - b.x) * c - (z - b.z) * s;
+      const lz = (x - b.x) * s + (z - b.z) * c;
+      if (Math.abs(lx) <= def.width * 0.5 && Math.abs(lz) <= def.depth * 0.5) return { kind: 'building', id: b.id };
+    }
+    const r = nearestRoadEdge(this.roads, { x, z }, 14);
+    if (r) return { kind: 'road', id: r.edge.id };
+    for (const l of this.infra.lines.values()) {
+      for (let i = 0; i < l.points.length - 1; i++) {
+        if (segDist(x, z, l.points[i].x, l.points[i].z, l.points[i + 1].x, l.points[i + 1].z) <= INFRA_DEFS[l.kind].attachRadius * 0.6) return { kind: 'infra', id: l.id };
+      }
+    }
+    return { kind: 'none', id: 0 };
+  }
+
+  overlaySample(id: OverlayId, cellIdx: number): number {
+    const cx = cellIdx % MAP_CELLS;
+    const cz = Math.floor(cellIdx / MAP_CELLS);
+    const x = cx * 4 - (MAP_CELLS * 4) / 2 + 2;
+    const z = cz * 4 - (MAP_CELLS * 4) / 2 + 2;
+    const bId = this.buildings.cellBuilding[cellIdx];
+    const b = bId ? this.buildings.buildings.get(bId) : undefined;
+    switch (id) {
+      case 'none': return 0;
+      case 'electricity': {
+        if (b) { const d = getBuildingDef(b.defId); if (d.powerKw < -2) return b.powerRatio; if (d.powerKw > 0) return 1; }
+        return this.utilities.totals.powerDemandKw > 0 ? clamp01(this.utilities.totals.powerUsedKw / this.utilities.totals.powerDemandKw) : 1;
+      }
+      case 'water': {
+        if (b) { const d = getBuildingDef(b.defId); if (d.waterM3Day < -1) return b.waterRatio * (b.sewaged || d.sewageM3Day >= 0 ? 1 : 0.6); if (d.waterM3Day > 0) return 1; }
+        return this.utilities.totals.waterDemandM3Day > 0 ? clamp01(this.utilities.totals.waterUsedM3Day / this.utilities.totals.waterDemandM3Day) : 1;
+      }
+      case 'landValue': return clamp01(this.zones.landValue[cellIdx] / 100);
+      case 'pollution': return clamp01(this.zones.pollution[cellIdx] / 100);
+      case 'noise': return clamp01(this.zones.noise[cellIdx] / 100);
+      case 'population': return b ? clamp01(b.occupancy / 40) : 0;
+      case 'traffic': {
+        let c = 0;
+        for (const eid of queryEdgeIds(this.roads, x - 10, z - 10, x + 10, z + 10)) c = Math.max(c, this.roads.edges.get(eid)?.congestion ?? 0);
+        return c;
+      }
+      case 'zoning': return this.zones.zone[cellIdx] !== ZONE.NONE ? 1 : this.zones.districtOf[cellIdx] > 0 ? 0.5 : 0;
+      case 'education': {
+        if (b) return b.eduCoverage;
+        const p = this.population.totals;
+        return p.citizens > 0 ? clamp01((p.edu1 + p.edu2 * 2 + p.edu3 * 3) / (p.citizens * 3)) : 0;
+      }
+      case 'healthcare': return b ? b.healthCoverage : 0;
+      case 'fire': return b ? (b.fire > 0 ? 0 : b.fireCoverage * (b.watered ? 1 : 0.7)) : 0;
+      case 'crime': return b ? b.crime : 0;
+      case 'transport': return b ? b.transitCoverage : 0;
+      case 'employment': {
+        if (!b) return 0;
+        const d = getBuildingDef(b.defId);
+        const cap = d.jobs.reduce((s, j) => s + j, 0);
+        if (cap > 0) return clamp01(b.workers / cap);
+        if (d.residents > 0) return 1 - this.population.totals.unemploymentRate;
+        return 0;
+      }
+      case 'happiness': return b ? clamp01(b.happiness / 100) : 0;
+      case 'density': {
+        if (!b) return 0;
+        const d = getBuildingDef(b.defId);
+        const floors = Math.max(1, Math.round(d.height / 3.4)) * b.level;
+        return clamp01((floors * d.width * d.depth) / Math.max(64, (d.width + 16) * (d.depth + 16) * 12));
+      }
+    }
+  }
+
+  validateIntegrity(): string[] {
+    return [
+      ...validateRoadGraphIntegrity(this.roads),
+      ...this.buildings.validateIntegrity(),
+    ];
+  }
+
+  // ============================ SNAPSHOT / RESTORE ============================
+
+  createSnapshot(): Record<string, unknown> {
+    return {
+      format: 'cbp-world',
+      schemaVersion: 1,
+      config: this.config,
+      tick: this.tick,
+      speedIndex: this.speedIndex,
+      activeOverlay: this.activeOverlay,
+      nextEntityId: this.nextEntityId,
+      version: this.version,
+      rng: this.rng.getState(),
+      terrain: serializeTerrain(this.terrain),
+      roads: serializeRoadGraph(this.roads),
+      buildings: this.buildings.serialize(),
+      zones: this.zones.serialize(),
+      infra: this.infra.serialize(),
+      utilities: this.utilities.serialize(),
+      population: this.population.serialize(),
+      transit: this.transit.serialize(),
+      economy: this.economy.serialize(),
+      weather: serializeWeather(this.weather),
+      disasters: this.disasters.serialize(),
+      services: this.services.serialize(),
+      trafficCounters: this.traffic.serializeCounters(),
+      // In-flight road vehicles are re-dispatched from their trip endpoints on load so no vehicle ever teleports mid-save.
+      events: this.events.toJSON(),
+      goodsStock: this.goodsStock,
+    };
+  }
+
+  restoreSnapshot(raw: any): void {
+    if (!raw || raw.format !== 'cbp-world') throw new Error('Not a City Builder Pro world snapshot.');
+    Object.assign(this.config, raw.config ?? {});
+    this.tick = raw.tick ?? 0;
+    this.speedIndex = raw.speedIndex ?? 1;
+    this.activeOverlay = raw.activeOverlay ?? 'none';
+    this.nextEntityId = raw.nextEntityId ?? 1;
+    this.version = (raw.version ?? 1) + 1;
+    this.rng = new Rng(this.config.seed);
+    if (raw.rng) this.rng.setState(raw.rng);
+    this.terrain = deserializeTerrain(raw.terrain);
+    this.roads = deserializeRoadGraph(raw.roads);
+    this.net = buildLaneNetwork(this.roads);
+    this.buildings.deserialize(raw.buildings);
+    if (typeof (raw.buildings as { lastStepTick?: number })?.lastStepTick !== 'number') {
+      this.buildings.setStepTick(this.tick - 1);
+    }
+    this.zones.deserialize(raw.zones);
+    this.infra.deserialize(raw.infra);
+    this.utilities.deserialize(raw.utilities);
+    this.population.deserialize(raw.population);
+    this.transit.deserialize(raw.transit);
+    this.economy.deserialize(raw.economy);
+    if (raw.weather) this.weather = { ...raw.weather };
+    this.disasters.deserialize(raw.disasters);
+    this.traffic.clear();
+    this.traffic.setNetwork(this.net);
+    this.traffic.restoreCounters(raw.trafficCounters);
+    this.pathfinder = new Pathfinder(this.net, { maxExpansionsPerSearch: 2600, maxExpansionsPerTick: 3200, cacheLimit: 1200 });
+    this.router = new MobilityRouter(this.net, this.roads, this.pathfinder, this.traffic, () => this.allocId());
+    this.services = new ServiceDispatcher({
+      buildings: this.buildings, roads: this.roads, router: this.router, disasters: this.disasters, population: this.population, alloc: () => this.allocId(),
+    });
+    this.services.deserialize(raw.services);
+    this.population.onDeath = (homeId) => this.services.recordDeath(homeId, this.tick);
+    this.events = EventLog.fromJSON(raw.events);
+    this.history.clear();
+    this.tripMeta.clear();
+    this.shuttlePassengers.clear();
+    this.parkedCarsByBuilding.clear();
+    this.goodsStock = raw.goodsStock ?? 40;
+    this.roadChecker = this.buildings.makeCorridorChecker();
+    // Re-bind transit stop queues as waiting passengers in population.
+    for (const [stopId, q] of this.transit.stopQueues) {
+      const lineId = q[0]?.lineId ?? 0;
+      for (const w of q) {
+        const idx = w.citizenId - 1;
+        if (this.population.active[idx]) {
+          this.population.currentBuilding[idx] = 0;
+          this.population.waitingStop[idx] = stopId;
+          this.population.destBuilding[idx] = w.destBuilding;
+          this.population.purpose[idx] = w.purpose;
+        }
+      }
+      void lineId;
+    }
+    this.population.refreshTotals(this.buildings);
+    this.utilities.invalidate();
+    this.solveUtilitiesNow();
+    this.refreshDemand();
+  }
+
+  /**
+   * Save/load-stable digest: excludes live in-flight road vehicles, which are intentionally
+   * re-dispatched from trip endpoints after load while citizens & counters are preserved.
+   */
+  persistentDigest(): string {
+    return stableDigest({
+      tick: this.tick,
+      nextId: this.nextEntityId,
+      balance: this.economy.balanceCents,
+      pop: this.population.totals.citizens,
+      roads: this.roads.edges.size,
+      nodes: this.roads.nodes.size,
+      buildings: this.buildings.buildings.size,
+      infra: this.infra.lines.size,
+      arrived: this.traffic.stats.arrivedTotal,
+      milestone: this.economy.milestoneIndex,
+    });
+  }
+
+  digest(): string {
+    return stableDigest({
+      tick: this.tick,
+      nextId: this.nextEntityId,
+      balance: this.economy.balanceCents,
+      pop: this.population.totals.citizens,
+      roads: this.roads.edges.size,
+      nodes: this.roads.nodes.size,
+      buildings: this.buildings.buildings.size,
+      infra: this.infra.lines.size,
+      vehicles: this.traffic.stats.activeVehicles,
+      arrived: this.traffic.stats.arrivedTotal,
+      milestone: this.economy.milestoneIndex,
+    });
+  }
+}
+
+function pointDistToEdge(x: number, z: number, e: RoadEdge): number {
+  let best = Infinity;
+  for (let i = 0; i < e.points.length - 1; i++) {
+    best = Math.min(best, segDist(x, z, e.points[i].x, e.points[i].z, e.points[i + 1].x, e.points[i + 1].z));
+  }
+  return best;
+}
+
+function segDist(px: number, pz: number, ax: number, az: number, bx: number, bz: number): number {
+  const dx = bx - ax;
+  const dz = bz - az;
+  const l2 = dx * dx + dz * dz;
+  const t = l2 > 1e-9 ? clamp01(((px - ax) * dx + (pz - az) * dz) / l2) : 0;
+  return Math.hypot(px - (ax + dx * t), pz - (az + dz * t));
+}
+
+
+export {
+  BUILDING_DEFS,
+  ROAD_DEFS,
+  ZONE_DEFS,
+  VEHICLE_SPECS,
+  selectCurbLane,
+  vehicleMaskFor,
+  isOperational,
+  sampleHeight,
+  worldToCellX,
+  worldToCellZ,
+  remapEdgePosition,
+  clamp01,
+  TICKS_PER_DAY,
+  ZONE,
+  type RoadTransitAssignment,
+  type InfraLine,
+};
