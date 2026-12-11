@@ -5,8 +5,8 @@
     "minSdk": 24,
     "targetSdk": 34,
     "package": "com.citybuilderpro.app",
-    "versionName": "0.1.1",
-    "versionCode": 2
+    "versionName": "0.1.2",
+    "versionCode": 3
   },
   "artifacts": {
     "androidJar": {
@@ -52,6 +52,15 @@
       "platform": "linux-x64",
       "javaRelative": "py/jdk4py/java-runtime/bin/java",
       "keytoolRelative": "py/jdk4py/java-runtime/bin/keytool"
+    },
+    "apksignerJar": {
+      "path": "google/apksigner.jar",
+      "size": 1034092,
+      "sha256": "eefdd6aed9db9fb849e4c98a50d8741e19d1b674ba6547220bcb9c3ed152123a",
+      "source": "Google Android SDK Build-Tools 34.0.0 lib/apksigner.jar (git-LFS sha256 eefdd6ae\u2026), obtained via npm @postar/apktool-node@0.3.4 package/lib/apksigner.jar",
+      "tarball": "https://registry.npmjs.org/@postar/apktool-node/-/apktool-node-0.3.4.tgz",
+      "tgzSha256": "e7883f755a23b0c96385961ac50a3977a8d47865f015237e0834144eaf0855a5",
+      "entry": "package/lib/apksigner.jar"
     }
   }
 }

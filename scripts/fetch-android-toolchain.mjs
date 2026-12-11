@@ -162,6 +162,26 @@ async function ensureJarsAndAapt() {
   } else {
     log(`Install Android build-tools aapt2 for ${process.platform}-${process.arch} or set CBP_AAPT2`);
   }
+
+  if (art.apksignerJar) {
+    const tgz = path.join(dlDir, 'apktool-node-0.3.4.tgz');
+    await downloadVerified(art.apksignerJar.tarball, tgz, { size: null, sha256: art.apksignerJar.tgzSha256 });
+    const dest = path.join(cache, art.apksignerJar.path);
+    const ok = isFile(dest) && fs.statSync(dest).size === art.apksignerJar.size && sha256File(dest) === art.apksignerJar.sha256;
+    if (force || !ok) {
+      const tmpRoot = fs.mkdtempSync(path.join(dlDir, 'apksigner-'));
+      run('tar', ['-xzf', tgz, '-C', tmpRoot, art.apksignerJar.entry]);
+      const extracted = path.join(tmpRoot, art.apksignerJar.entry);
+      const digest = sha256File(extracted);
+      if (fs.statSync(extracted).size !== art.apksignerJar.size || digest !== art.apksignerJar.sha256) {
+        throw new Error(`Extracted apksigner.jar failed size/sha256 verification (${digest})`);
+      }
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.copyFileSync(extracted, dest);
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+    log(`Official apksigner.jar verified: ${dest}`);
+  }
 }
 
 async function main() {

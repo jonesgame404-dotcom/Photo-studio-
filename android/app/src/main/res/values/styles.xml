@@ -6,4 +6,8 @@
         <item name="android:windowNoTitle">true</item>
         <item name="android:windowFullscreen">true</item>
     </style>
+    <style name="AppTheme.Fault" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/boot_bg</item>
+        <item name="android:colorBackground">@color/boot_bg</item>
+    </style>
 </resources>

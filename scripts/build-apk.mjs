@@ -264,7 +264,36 @@ async function main() {
   const signer = ensureKeyAndCert(t, opts.mode, workDir);
   const keyInfo = validateKeyPair(signer.keyPem, signer.certPem);
   log(`Signing (${signer.kind}) with RSA-${keyInfo.bits} cert sha256=${keyInfo.certSha256.slice(0, 16)}… subject="${keyInfo.subject}"`);
-  const { signedApk, signatureSize, digestAlgorithm } = await signApkAligned(fs.readFileSync(unsignedApk), signer.keyPem, signer.certPem, { digestAlgorithm: 'SHA-256' });
+  let signedApk;
+  let signatureSize;
+  const digestAlgorithm = 'SHA-256';
+  if (t.apksignerJar && t.java) {
+    const signDir = fs.mkdtempSync(path.join(workDir, 'apksigner-'));
+    fs.chmodSync(signDir, 0o700);
+    const keyFile = path.join(signDir, 'signer-key.der');
+    const certFile = path.join(signDir, 'signer-cert.pem');
+    // apksigner reliably consumes unencrypted PKCS#8 DER for --key (PEM parsing is finicky).
+    const keyDer = crypto.createPrivateKey(signer.keyPem).export({ type: 'pkcs8', format: 'der' });
+    fs.writeFileSync(keyFile, keyDer, { mode: 0o600 });
+    fs.writeFileSync(certFile, signer.certPem, { mode: 0o600 });
+    const officialOut = path.join(workDir, 'signed-official.apk');
+    run(t.java, [
+      '-jar', t.apksignerJar, 'sign',
+      '--key', keyFile, '--cert', certFile,
+      '--v1-signing-enabled', 'true', '--v2-signing-enabled', 'true', '--v3-signing-enabled', 'true',
+      '--min-sdk-version', String(t.lock.android.minSdk),
+      '--out', officialOut, unsignedApk,
+    ]);
+    signedApk = fs.readFileSync(officialOut);
+    signatureSize = signedApk.length - fs.statSync(unsignedApk).size;
+    fs.rmSync(signDir, { recursive: true, force: true });
+    log('Signed with official Google apksigner (v1 + v2 + v3, SHA-256)');
+  } else {
+    const r = await signApkAligned(fs.readFileSync(unsignedApk), signer.keyPem, signer.certPem, { digestAlgorithm });
+    signedApk = r.signedApk;
+    signatureSize = r.signatureSize;
+    log('Signed with built-in apk_sign_ts signer (v1 + v2 + v3, SHA-256)');
+  }
 
   const outDir = path.join(REPO_ROOT, 'dist-apk');
   fs.mkdirSync(outDir, { recursive: true });

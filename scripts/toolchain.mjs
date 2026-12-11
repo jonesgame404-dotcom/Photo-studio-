@@ -217,6 +217,28 @@ export function resolveToolchain({ requireAll = true } = {}) {
   }
   if (!t.aapt2) problems.push('aapt2 not found (build-tools or cache)');
 
+  // Official Google apksigner (Build-Tools 34.0.0 jar preferred; CLI wrapper also accepted).
+  if (art.apksignerJar) {
+    const cachedSigner = path.join(cache, art.apksignerJar.path);
+    const sdkSigner = findSdkFile('build-tools', path.join('lib', 'apksigner.jar'));
+    if (process.env.CBP_APKSIGNER_JAR) {
+      t.apksignerJar = path.resolve(process.env.CBP_APKSIGNER_JAR);
+      t.provenance.apksigner = 'CBP_APKSIGNER_JAR';
+    } else if (sdkSigner) {
+      t.apksignerJar = sdkSigner.path;
+      t.provenance.apksigner = `${sdkSigner.source}/lib/apksigner.jar`;
+    } else {
+      const chk = verifyCached(cachedSigner, art.apksignerJar, 'cached apksigner.jar');
+      if (chk.ok) {
+        t.apksignerJar = cachedSigner;
+        t.provenance.apksigner = 'cache:google/apksigner.jar (Build-Tools 34.0.0, sha256 verified)';
+      } else {
+        notes.push(`Official apksigner.jar not cached (${chk.reason}); using built-in apk_sign_ts signer`);
+      }
+    }
+  }
+  t.apksigner = which('apksigner') || null;
+
   // DEXer: prefer build-tools d8, fall back to legacy dx + DxRunner.
   const d8Exe = process.platform === 'win32' ? 'd8.bat' : 'd8';
   const sdkD8 = findSdkFile('build-tools', d8Exe);
@@ -293,7 +315,7 @@ export function describeToolchain(t) {
     aapt2: t.aapt2 ? `${t.aapt2} [${t.provenance.aapt2}]` : null,
     compiler: t.javac || (t.ecj ? `${t.ecj.jar} (${t.ecj.version})` : null),
     dexer: t.dexer ? `${t.dexer.kind} [${t.provenance.dexer}]` : null,
-    apksigner: t.apksigner || null,
+    apksigner: t.apksignerJar ? `${t.apksignerJar} [${t.provenance.apksigner}]` : (t.apksigner || null),
     zipalign: t.zipalign || null,
     problems: t.problems,
     notes: t.notes,

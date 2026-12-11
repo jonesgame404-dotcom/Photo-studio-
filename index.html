@@ -29,7 +29,11 @@
             return out;
           };
         }
-        var APP_VERSION = '0.1.1';
+        var APP_VERSION = '0.1.2';
+        function btrace(step) {
+          try { if (window.AndroidSaveBridge && window.AndroidSaveBridge.trace) window.AndroidSaveBridge.trace(step); } catch (e) {}
+        }
+        btrace('html-watchdog');
         var done = false;
         var timer = null;
         window.__cbpVersion = APP_VERSION;
@@ -87,6 +91,7 @@
 
         window.__cbpBootDone = function () {
           done = true;
+          try { if (window.AndroidSaveBridge && window.AndroidSaveBridge.bootOk) window.AndroidSaveBridge.bootOk(); } catch (e) {}
           if (timer) { clearTimeout(timer); timer = null; }
           var fault = text('boot-fault');
           if (fault && fault.parentNode) fault.parentNode.removeChild(fault);
@@ -127,7 +132,7 @@
       <div class="boot-logo">CITY BUILDER <span>PRO</span></div>
       <div class="boot-bar"><i></i></div>
       <div class="boot-msg" id="boot-msg">Initializing WebGL renderer &amp; deterministic simulation…</div>
-      <div class="boot-msg" style="opacity:.55;margin-top:6px;font-size:10.5px;">v0.1.1</div>
+      <div class="boot-msg" style="opacity:.55;margin-top:6px;font-size:10.5px;">v0.1.2</div>
     </div>
     <noscript>
       <div style="position:fixed;inset:0;display:grid;place-items:center;background:#0b1119;color:#e8eef5;font:16px system-ui;padding:24px;text-align:center">

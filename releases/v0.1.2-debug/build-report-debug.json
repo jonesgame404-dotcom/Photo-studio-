@@ -1,0 +1,67 @@
+{
+  "builtAt": "2026-12-11T11:30:38.931Z",
+  "mode": "debug",
+  "package": "com.citybuilderpro.app",
+  "versionName": "0.1.2",
+  "versionCode": 3,
+  "minSdk": 24,
+  "targetSdk": 34,
+  "apk": "dist-apk/city-builder-pro-0.1.2-debug.apk",
+  "verifyReport": "dist-apk/city-builder-pro-0.1.2-debug.verify.json",
+  "apkBytes": 369637,
+  "apkSha256": "4c0e37a3543ab8c93fbc10363be929fb9efb718c1eeac9efb4f25690a62c3aa2",
+  "unsignedSha256": "467e32848caf0b5d4159095a2e39034826317cdff021825b14bd3a12fe992270",
+  "dexSha256": "f29b25f06bef86467b21f29a95c3f16ea68ecdd0cb1cefdb944076f280c817f6",
+  "compiler": "ECJ -1.6 (Eclipse Compiler for Java(TM) v20120814-155456, 3.8.2, Copyright IBM Corp 2000, 2012. All rights reserved.)",
+  "signer": {
+    "kind": "debug",
+    "rsaBits": 2048,
+    "certSha256": "c5af70868f00a191d6f4aecb48f1b3fbfc1dfe7031b9252af92eaec311b60b20",
+    "subject": "CN=City Builder Pro Debug O=CityBuilderPro C=IN",
+    "validTo": "Dec  3 05:53:54 2056 GMT"
+  },
+  "web": {
+    "fileCount": 5,
+    "totalBytes": 1147884,
+    "indexSha256": "d14215da5d14485d5aa9b8d86668ddc267b93620279c939a27e0a60d41aa37c9"
+  },
+  "toolchain": {
+    "java": "openjdk version \"17.0.9\" 2023-10-17 [cache:jdk4py-17.0.9.2]",
+    "androidJar": "/home/user/Photo-studio-/.cache/android-toolchain/android.jar [cache:Sable/android-platforms@b439048 (sha256 verified)]",
+    "aapt2": "/home/user/Photo-studio-/.cache/android-toolchain/npm/aapt/package/bin/x64/linux/aapt2 [cache:aaptjs3@2.0.2 (sha256 verified)]",
+    "compiler": "/home/user/Photo-studio-/.cache/android-toolchain/ecj.jar (Eclipse Compiler for Java(TM) v20120814-155456, 3.8.2, Copyright IBM Corp 2000, 2012. All rights reserved.)",
+    "dexer": "dx [cache:dx_ta.jar (sha256 verified)]",
+    "apksigner": "/home/user/Photo-studio-/.cache/android-toolchain/google/apksigner.jar [cache:google/apksigner.jar (Build-Tools 34.0.0, sha256 verified)]",
+    "zipalign": null,
+    "problems": [],
+    "notes": []
+  },
+  "verification": {
+    "ok": true,
+    "checks": 56,
+    "signatures": {
+      "v1": true,
+      "v2": true,
+      "v3": true
+    },
+    "badging": {
+      "package": "com.citybuilderpro.app",
+      "versionCode": 3,
+      "versionName": "0.1.2",
+      "minSdk": 24,
+      "targetSdk": 34,
+      "launchable": "com.citybuilderpro.app.MainActivity"
+    },
+    "permissions": [
+      "uses-permission: name='android.permission.VIBRATE'"
+    ],
+    "external": {
+      "aapt2": true,
+      "opensslCms": "verified",
+      "apksigner": true,
+      "zipalign": "not-installed",
+      "androguard": "passed"
+    }
+  },
+  "physicalDeviceTested": false
+}

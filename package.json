@@ -1,6 +1,6 @@
 {
   "name": "city-builder-pro",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "description": "CITY BUILDER PRO \u2014 3D city-building and management simulation for Android (landscape) and WebGL2, with a deterministic, engine-independent simulation core.",
   "type": "module",
@@ -22,7 +22,7 @@
     "verify": "npm run typecheck && npm run test && npm run build && npm run test:e2e",
     "chromium:check": "node scripts/setup-headless-chromium.mjs --check",
     "android:toolchain": "node scripts/fetch-android-toolchain.mjs",
-    "verify:apk": "node scripts/build-apk.mjs --skip-web-build --deep && node scripts/verify-apk.mjs dist-apk/city-builder-pro-0.1.1-debug.apk --self-test",
+    "verify:apk": "node scripts/build-apk.mjs --skip-web-build --deep && node scripts/verify-apk.mjs dist-apk/city-builder-pro-0.1.2-debug.apk --self-test",
     "verify:all": "npm run verify && npm run verify:apk",
     "apk:serve": "node scripts/serve-apk.mjs",
     "check:compat": "node scripts/check-web-compat.mjs"

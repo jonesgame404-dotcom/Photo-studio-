@@ -175,7 +175,11 @@ function verifySchemeSigners(apk, blockStart, cdOffset, pairValue, scheme) {
       }
     }
     const attrLp = readLp(signedData, sp); sp = attrLp.next;
-    if (sp !== signedData.length) throw new Error(`${scheme}: trailing bytes in signedData`);
+    // Mirror AOSP ApkSignatureSchemeV2Verifier/V3Verifier: neither requires signedData to end
+    // after additionalAttributes (Google apksigner appends a trailing empty lp field). The RSA
+    // signature below is verified over the ENTIRE signedData buffer, so any tail is still
+    // tamper-protected; record it for transparency rather than rejecting valid apksigner APKs.
+    const signedDataTailBytes = signedData.length - sp;
 
     const digestRecords = readLpSequence(digLp.data, `${scheme} digests`).map((rec) => {
       if (rec.length < 8) throw new Error(`${scheme}: digest record too short`);
@@ -223,6 +227,7 @@ function verifySchemeSigners(apk, blockStart, cdOffset, pairValue, scheme) {
       signatures: verifiedSigs,
       certs: certs.map(({ spki, der, ...rest }) => rest),
       certSha256: certs.map((c) => c.sha256),
+      signedDataTailBytes,
       ...(scheme === 'v3' ? { minSdk: signerMinSdk, maxSdk: signerMaxSdk } : {}),
     });
   }
@@ -512,7 +517,12 @@ export function verifyApk(apkPath, options = {}) {
     }
   }
 
-  const apksignerRes = t?.apksigner ? runOptional(t.apksigner, ['verify', '--verbose', '--print-certs', abs]) : { ran: false };
+  const useSignerJar = Boolean(t?.apksignerJar && t?.java);
+  const signerCmd = useSignerJar ? t.java : t?.apksigner;
+  const signerArgs = useSignerJar
+    ? ['-jar', t.apksignerJar, 'verify', '--min-sdk-version', '21', '--verbose', '--print-certs', abs]
+    : ['verify', '--min-sdk-version', '21', '--verbose', '--print-certs', abs];
+  const apksignerRes = signerCmd ? runOptional(signerCmd, signerArgs) : { ran: false };
   if (apksignerRes.ran) {
     check('apksigner.verify', apksignerRes.ok && /Verified using v1 scheme \(JAR signing\): true/.test(apksignerRes.output)
       && /Verified using v2 scheme \(APK Signature Scheme v2\): true/.test(apksignerRes.output)

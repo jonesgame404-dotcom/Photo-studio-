@@ -10,8 +10,10 @@ The simulation core is deterministic, engine-independent TypeScript. Rendering i
 
 ## Download the Android APK
 
-**Direct APK download (v0.1.1-debug, Android 7.0+ / minSdk 24):**
-`https://raw.githubusercontent.com/jonesgame404-dotcom/Photo-studio-/v0.1.1-debug/releases/v0.1.1-debug/city-builder-pro-0.1.1-debug.apk`
+**Direct APK download (v0.1.2-debug, Android 7.0+ / minSdk 24):**
+`https://raw.githubusercontent.com/jonesgame404-dotcom/Photo-studio-/v0.1.2-debug/releases/v0.1.2-debug/city-builder-pro-0.1.2-debug.apk`
+
+SHA-256: `4c0e37a3543ab8c93fbc10363be929fb9efb718c1eeac9efb4f25690a62c3aa2` (same debug signer as v0.1.x, so it installs as an in-place update).
 
 Signature-verified debug builds live under **`releases/<tag>/`** alongside their `.sha256`, `.verify.json` and build report, and are indexed on the **[GitHub Releases page](../../releases)**. Debug builds are **pre-releases**: allow *Install unknown apps* for your browser/Files app when Android prompts you. Verify the SHA-256 shown in the release notes / `.sha256` asset after downloading.
 
@@ -136,7 +138,17 @@ Optional external verifiers are detected automatically: `aapt2`, OpenSSL CMS, `a
 - `MainActivity` catches missing/broken **WebView provider** errors and main-thread crashes and shows a native report screen with a **Copy error report** button and an **Update Android System WebView** shortcut.
 - The APK verifier additionally **fully disassembles every DEX method** with androguard.
 
-If the app still fails on your device, open it once more and send the on-screen report text or a screenshot, plus whether it failed **during install** or **on launch**.
+### Startup auto-close hardening (v0.1.2)
+
+A report from a **Vivo V23 on Android 15** showed the APK installing cleanly but **closing ~1 second after launch**, before `MainActivity`'s v0.1.1 crash UI could appear. `v0.1.2` addresses every stage around that window and guarantees a visible diagnostic instead of a silent close:
+
+- **`CityApp` (`Application`)** installs a process-wide uncaught-exception handler **before any Activity or theme is inflated**, so crashes during `onCreate`, theme/splash inflation, or on any thread open a standalone **`FaultActivity`** with a readable report, **Copy error report**, **Retry**, and **Update Android System WebView** buttons.
+- **On-disk boot breadcrumbs** (`app-onCreate` → `webview-created` → `loadUrl` → `page-started` → asset requests → `js:module-eval` → `js:webgl2-ok` → `js:boot-ok`) are cleared on the first rendered frame. If the process dies **natively** (GPU/WebView SIGSEGV, uncatchable in Java), the **next launch** detects the leftover trace and shows the **exact step it died on**.
+- **`onRenderProcessGone`** is handled (WebView renderer OOM/crash shows the report instead of killing the app), and the API-26 `RenderProcessGoneDetail` override is isolated in a subclass ART only loads on API 26+.
+- `loadUrl` is **posted until after attach/layout**, and optional calls (`setSafeBrowsingEnabled`, `setWebContentsDebuggingEnabled`) are individually guarded.
+- **Signing switched to Google's official `apksigner` (Build-Tools 34.0.0)** — SHA-256 pinned and cross-checked against the SDK git-LFS digest — producing v1+v2+v3 signatures; `verify-apk.mjs` now runs `apksigner verify` as part of every build.
+
+**Honest status:** static/package verification cannot prove the Vivo crash is resolved — no physical device is attached to the build environment. If `v0.1.2` still closes, **reopen it once**: it will show the captured Java stack trace or the last boot breadcrumb. Send that text (Copy error report) or a screenshot.
 
 ## Verification status
 
@@ -149,12 +161,12 @@ Measured in the development sandbox (Linux x86-64, Node 22, headless Chromium **
 | Deterministic soak | **3 maps × 1,500 ticks** (plains, river, coast): twin-run digest parity, disasters + mid-run edits/undo/redo, export→import→continue twin parity, integrity & vehicle-pool bounds — all passing |
 | Performance bench | ~**350 ticks/sec** on a populated town (p50 ≈ 2.7 ms, p99 ≈ 4.7 ms per tick), ~3,250 road previews/sec — recorded in `test-results/perf-bench.json` (hardware-dependent, not a guarantee) |
 | Browser E2E | **15 / 15 steps passing** against the production `dist/` build: menu/button audit, new-city dialog, speed keys, mouse road chain + exact-cent undo/redo, touch pinch/twist, city growth, inspector repair & upgrade, all 17 overlays, unread alerts, save/rename/export/reload/import/tamper-reject, WebGL context loss & restore, phone landscape & portrait — **0 console errors, 0 page errors, 0 WebGL warnings** |
-| Android debug APK | **51 checks PASS** — ECJ compile, DEX, `aapt2` badging, v1+v2+v3 signatures, AOSP v2/v3 digests, OpenSSL CMS, androguard deep parse, `dist/` asset parity; verifier self-test rejects flipped JS bytes and corrupted signing blocks |
+| Android debug APK | **56 checks PASS (`--deep`)** — ECJ compile, DEX, `aapt2` badging, v1+v2+v3 signatures, AOSP v2/v3 digests, OpenSSL CMS, **official Google `apksigner verify`**, androguard deep DEX disassembly, `apktool` resource/manifest decode, `dist/` asset parity, reproducible SHA-256; verifier self-test rejects flipped JS bytes and corrupted signing blocks |
 
 **Not yet verified / known limits:**
 
 - **No physical Android device run yet** (`physicalDeviceTested: false` in `dist-apk/build-report-debug.json`). WebView runtime, SAF flows, and touch feel should be validated on real hardware before a store release.
-- `apksigner` and `zipalign` binaries were unavailable in the sandbox; signature and alignment correctness is instead checked by the built-in AOSP-derived verifier, OpenSSL CMS, `aapt2`, and androguard. Re-verify with `apksigner verify --verbose` on a standard Android SDK machine when available.
+- Signing and verification use **Google's official `apksigner.jar` (Build-Tools 34.0.0)** fetched via the pinned npm `@postar/apktool-node@0.3.4` tarball (`npm run android:toolchain`). The standalone `zipalign` binary is not installed; STORED-entry 4-byte alignment is instead enforced by `scripts/apk-pack.py` and asserted by the verifier.
 - Headless E2E uses **software rendering (SwiftShader)**, so its frame rates (≈17–33 fps under adaptive scale) are a CPU-rendering floor, not representative of real GPUs.
 - The GitHub Actions workflow in `.github/workflows/ci.yml` is provided for hosted runners; it was not executed from this sandbox.
 

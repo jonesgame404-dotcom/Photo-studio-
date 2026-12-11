@@ -45,8 +45,16 @@ function showFatal(title: string, detail: string): void {
   bootMsg.append(strong, pre);
 }
 
+function traceBoot(step: string): void {
+  try {
+    (window as unknown as { AndroidSaveBridge?: { trace?: (s: string) => void } })
+      .AndroidSaveBridge?.trace?.(step);
+  } catch { /* diagnostics are best-effort */ }
+}
+
 async function start(): Promise<void> {
   if (!appEl) return;
+  traceBoot('module-eval');
   // Three.js r180 requires WebGL2. Probe explicitly so unsupported WebViews get a clear fix.
   const probe = document.createElement('canvas');
   let gl: WebGL2RenderingContext | null = null;
@@ -64,10 +72,13 @@ async function start(): Promise<void> {
     );
     return;
   }
+  traceBoot('webgl2-ok');
   gl.getExtension('WEBGL_lose_context')?.loseContext();
 
   try {
+    traceBoot('controller-construct');
     const app = new AppController(appEl);
+    traceBoot('controller-ready-wait');
     window.__cbp = {
       app,
       ready: app.ready,
@@ -77,6 +88,7 @@ async function start(): Promise<void> {
       newGame: (cfg) => app.newGame(cfg),
     };
     await app.ready;
+    traceBoot('controller-ready');
     window.__cbpAndroidBack = () => { app.handleBack(); return true; };
     window.__cbpAndroidPause = () => { void app.requestBackgroundSave(); };
     document.addEventListener('visibilitychange', () => { if (document.hidden) void app.requestBackgroundSave(); });
