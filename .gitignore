@@ -1,12 +1,14 @@
 # Dependencies
 node_modules/
 
-# Build outputs (APKs are delivered via Releases / artifacts, never committed)
+# Build outputs (local APK builds stay untracked; only curated, checksum-verified
+# copies under releases/<tag>/ are committed because sandbox asset uploads are blocked)
 dist/
 dist-apk/
 build/
 out/
 *.apk
+!releases/**/*.apk
 *.aab
 *.ap_
 *.dex

@@ -1,0 +1,307 @@
+{
+  "ok": true,
+  "apk": "dist-apk/city-builder-pro-0.1.0-debug.apk",
+  "bytes": 346402,
+  "apkSha256": "709ca55786d0143cd0326b20bf84c059fdae0bb13329ab1b6f6e4eebd27e14c7",
+  "entries": 14,
+  "storedEntries": 5,
+  "webFiles": 5,
+  "matchesLocalBuild": "dist",
+  "signerCertSha256": [
+    "c5af70868f00a191d6f4aecb48f1b3fbfc1dfe7031b9252af92eaec311b60b20"
+  ],
+  "signerCerts": [
+    {
+      "sha256": "c5af70868f00a191d6f4aecb48f1b3fbfc1dfe7031b9252af92eaec311b60b20",
+      "subject": "CN=City Builder Pro Debug O=CityBuilderPro C=IN",
+      "validFrom": "Dec 11 05:53:54 2026 GMT",
+      "validTo": "Dec  3 05:53:54 2056 GMT"
+    }
+  ],
+  "v3": [
+    {
+      "minSdk": 24,
+      "maxSdk": 2147483647
+    }
+  ],
+  "signatures": {
+    "v1": true,
+    "v2": true,
+    "v3": true
+  },
+  "badging": {
+    "package": "com.citybuilderpro.app",
+    "versionCode": 1,
+    "versionName": "0.1.0",
+    "minSdk": 24,
+    "targetSdk": 34,
+    "launchable": "com.citybuilderpro.app.MainActivity"
+  },
+  "permissions": [
+    "uses-permission: name='android.permission.VIBRATE'"
+  ],
+  "external": {
+    "aapt2": true,
+    "opensslCms": "verified",
+    "apksigner": "not-installed",
+    "zipalign": "not-installed",
+    "androguard": "passed"
+  },
+  "checks": [
+    {
+      "name": "zip.eocd",
+      "ok": true,
+      "detail": "14 entries, CD @ 345413"
+    },
+    {
+      "name": "zip.crc32_and_alignment",
+      "ok": true,
+      "detail": "14 entries CRC-verified; 5 STORED entries 4-byte aligned"
+    },
+    {
+      "name": "entry.AndroidManifest.xml",
+      "ok": true,
+      "detail": "present"
+    },
+    {
+      "name": "entry.resources.arsc",
+      "ok": true,
+      "detail": "present"
+    },
+    {
+      "name": "entry.classes.dex",
+      "ok": true,
+      "detail": "present"
+    },
+    {
+      "name": "resources.arsc.stored",
+      "ok": true,
+      "detail": "STORED & aligned"
+    },
+    {
+      "name": "classes.dex.stored",
+      "ok": true,
+      "detail": "STORED & aligned"
+    },
+    {
+      "name": "dex.magic",
+      "ok": true,
+      "detail": "dex\n035\u0000"
+    },
+    {
+      "name": "dex.adler32",
+      "ok": true,
+      "detail": "0x682b6871"
+    },
+    {
+      "name": "dex.sha1_header",
+      "ok": true,
+      "detail": "c88ce3c921aa2bf2"
+    },
+    {
+      "name": "manifest.axml",
+      "ok": true,
+      "detail": "binary AXML header 0x00080003"
+    },
+    {
+      "name": "resources.arsc.header",
+      "ok": true,
+      "detail": "RES_TABLE_TYPE 0x0002"
+    },
+    {
+      "name": "web.index_html",
+      "ok": true,
+      "detail": "1630 B"
+    },
+    {
+      "name": "web.no_dev_urls",
+      "ok": true,
+      "detail": "no dev-server URLs or TS entry"
+    },
+    {
+      "name": "web.relative_refs",
+      "ok": true,
+      "detail": "./favicon.svg"
+    },
+    {
+      "name": "web.ref:favicon.svg",
+      "ok": true,
+      "detail": "referenced bundle exists in APK"
+    },
+    {
+      "name": "web.relative_refs",
+      "ok": true,
+      "detail": "./assets/index-DwQssxto.js"
+    },
+    {
+      "name": "web.ref:assets/index-DwQssxto.js",
+      "ok": true,
+      "detail": "referenced bundle exists in APK"
+    },
+    {
+      "name": "web.relative_refs",
+      "ok": true,
+      "detail": "./assets/three-DHSVn6V3.js"
+    },
+    {
+      "name": "web.ref:assets/three-DHSVn6V3.js",
+      "ok": true,
+      "detail": "referenced bundle exists in APK"
+    },
+    {
+      "name": "web.relative_refs",
+      "ok": true,
+      "detail": "./assets/index-Ca5KV94t.css"
+    },
+    {
+      "name": "web.ref:assets/index-Ca5KV94t.css",
+      "ok": true,
+      "detail": "referenced bundle exists in APK"
+    },
+    {
+      "name": "web.has_js_bundle",
+      "ok": true,
+      "detail": "./assets/index-DwQssxto.js, ./assets/three-DHSVn6V3.js"
+    },
+    {
+      "name": "web.has_css_bundle",
+      "ok": true,
+      "detail": "./assets/index-Ca5KV94t.css"
+    },
+    {
+      "name": "web.bundle_size",
+      "ok": true,
+      "detail": "5 files under assets/www/"
+    },
+    {
+      "name": "web.matches_local_build",
+      "ok": true,
+      "detail": "identical to dist/index.html"
+    },
+    {
+      "name": "sig.v1_files",
+      "ok": true,
+      "detail": "META-INF/CERT.SF, META-INF/CERT.RSA"
+    },
+    {
+      "name": "sig.v1_entry_digests",
+      "ok": true,
+      "detail": "11 entry digests verified"
+    },
+    {
+      "name": "sig.v1_manifest_digest",
+      "ok": true,
+      "detail": "CERT.SF -> MANIFEST.MF SHA-256 OK"
+    },
+    {
+      "name": "sig.v1_declares_v2_v3",
+      "ok": true,
+      "detail": "X-Android-APK-Signed: 2, 3"
+    },
+    {
+      "name": "sig.v1_section_digests",
+      "ok": true,
+      "detail": "11/11 .SF section digests verified"
+    },
+    {
+      "name": "sig.block_magic_sizes",
+      "ok": true,
+      "detail": "3126 B @ 342287"
+    },
+    {
+      "name": "sig.v2_present",
+      "ok": true,
+      "detail": "1527 B pair"
+    },
+    {
+      "name": "sig.v3_present",
+      "ok": true,
+      "detail": "1543 B pair"
+    },
+    {
+      "name": "sig.v2_crypto_and_content_digest",
+      "ok": true,
+      "detail": "RSASSA-PKCS1-v1_5-SHA256"
+    },
+    {
+      "name": "sig.v3_crypto_and_content_digest",
+      "ok": true,
+      "detail": "SDK 24..2147483647: RSASSA-PKCS1-v1_5-SHA256"
+    },
+    {
+      "name": "sig.v2_v3_same_signer",
+      "ok": true,
+      "detail": "v2 and v3 signer certs match"
+    },
+    {
+      "name": "sig.signer_cert",
+      "ok": true,
+      "detail": "c5af70868f00a191…"
+    },
+    {
+      "name": "sig.expected_cert",
+      "ok": true,
+      "detail": "expected c5af70868f00a191…"
+    },
+    {
+      "name": "aapt2.badging",
+      "ok": true,
+      "detail": "package: name='com.citybuilderpro.app' versionCode='1' versionName='0.1.0' platformBuildVersionName='14' platformBuildVersionCode='34' compileSdkVersion='34' compileSdkVersionCodename='14'"
+    },
+    {
+      "name": "aapt2.package",
+      "ok": true,
+      "detail": "com.citybuilderpro.app"
+    },
+    {
+      "name": "aapt2.version",
+      "ok": true,
+      "detail": "0.1.0 (1)"
+    },
+    {
+      "name": "aapt2.sdk_levels",
+      "ok": true,
+      "detail": "min 24, target 34"
+    },
+    {
+      "name": "aapt2.launchable",
+      "ok": true,
+      "detail": "com.citybuilderpro.app.MainActivity"
+    },
+    {
+      "name": "aapt2.permissions",
+      "ok": true,
+      "detail": "package: com.citybuilderpro.app; uses-permission: name='android.permission.VIBRATE'"
+    },
+    {
+      "name": "aapt2.no_internet_permission",
+      "ok": true,
+      "detail": "offline shell: no INTERNET permission"
+    },
+    {
+      "name": "aapt2.no_broad_storage",
+      "ok": true,
+      "detail": "SAF only"
+    },
+    {
+      "name": "sig.v1_openssl_cms",
+      "ok": true,
+      "detail": "PKCS#7 RSA signature over CERT.SF verified by OpenSSL"
+    },
+    {
+      "name": "androguard.parse",
+      "ok": true,
+      "detail": ", 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36\n2026-12-11 10:41:14.670 +00:00 | DEBUG    | androguard.core.api_specific_resources:load_permissions:56 - Available API levels: 4, 5, 6, 7, 8, 9, 10, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36"
+    },
+    {
+      "name": "androguard.valid_and_signed",
+      "ok": true,
+      "detail": "{\"package\":\"com.citybuilderpro.app\",\"versionName\":\"0.1.0\",\"versionCode\":\"1\",\"minSdk\":\"24\",\"targetSdk\":\"34\",\"validApk\":true,\"v1\":true,\"v2\":true,\"v3\":true,\"permissions\":[\"android.permission.VIBRATE\"],\"certsSha256\":[\"c5af70868f00a191d6f4aecb48f1b3fbfc1dfe7031b9252af92eaec311b60b20\"],\"dexCount\":1}"
+    },
+    {
+      "name": "androguard.cert_matches",
+      "ok": true,
+      "detail": "signer cert matches independent parser"
+    }
+  ]
+}

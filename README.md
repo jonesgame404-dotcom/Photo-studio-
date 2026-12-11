@@ -10,7 +10,10 @@ The simulation core is deterministic, engine-independent TypeScript. Rendering i
 
 ## Download the Android APK
 
-Pre-built, signature-verified debug APKs are published on the **[GitHub Releases page](../../releases)** (direct asset: `city-builder-pro-0.1.0-debug.apk`, Android 7.0+ / minSdk 24). Debug builds are **pre-releases**: allow *Install unknown apps* for your browser/Files app when Android prompts you. Verify the SHA-256 shown in the release notes / `.sha256` asset after downloading.
+**Direct APK download (v0.1.0-debug, Android 7.0+ / minSdk 24):**
+`https://raw.githubusercontent.com/jonesgame404-dotcom/Photo-studio-/v0.1.0-debug/releases/v0.1.0-debug/city-builder-pro-0.1.0-debug.apk`
+
+Signature-verified debug builds live under **`releases/<tag>/`** alongside their `.sha256`, `.verify.json` and build report, and are indexed on the **[GitHub Releases page](../../releases)**. Debug builds are **pre-releases**: allow *Install unknown apps* for your browser/Files app when Android prompts you. Verify the SHA-256 shown in the release notes / `.sha256` asset after downloading.
 
 To build and sign it yourself, see [Android APK](#android-apk-no-gradle--android-sdk-required). To serve a locally built APK over Wi-Fi to your phone, run `npm run apk:serve` and open `http://<your-computer-ip>:4180/` on the phone.
 
