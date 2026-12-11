@@ -21,7 +21,9 @@ export default defineConfig({
     allowedHosts: true,
   },
   build: {
-    target: 'es2020',
+    // Android System WebView compatibility: Chrome 61+ syntax (ES modules + ES2017).
+    // scripts/check-web-compat.mjs proves every emitted chunk parses as ES2017.
+    target: ['chrome61', 'es2017'],
     outDir: 'dist',
     sourcemap: true,
     chunkSizeWarningLimit: 1800,

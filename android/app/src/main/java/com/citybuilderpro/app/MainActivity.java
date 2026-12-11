@@ -3,6 +3,9 @@ package com.citybuilderpro.app;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
@@ -12,6 +15,7 @@ import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Looper;
 import android.os.Vibrator;
 import android.util.Log;
 import android.view.View;
@@ -24,12 +28,17 @@ import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.ByteArrayInputStream;
@@ -37,6 +46,8 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.UnsupportedEncodingException;
@@ -91,23 +102,140 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        installCrashReporter();
         applyImmersive();
 
-        FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.rgb(11, 17, 25));
-        webView = new WebView(this);
-        webView.setBackgroundColor(Color.rgb(11, 17, 25));
-        webView.setLayoutParams(new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        root.addView(webView);
-        setContentView(root);
+        try {
+            FrameLayout root = new FrameLayout(this);
+            root.setBackgroundColor(Color.rgb(11, 17, 25));
+            // On devices with a missing/disabled/broken WebView provider this constructor
+            // throws; surface a readable fix instead of a silent "keeps stopping" crash.
+            webView = new WebView(this);
+            webView.setBackgroundColor(Color.rgb(11, 17, 25));
+            webView.setLayoutParams(new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            root.addView(webView);
+            setContentView(root);
 
-        configureWebView();
-        if (savedInstanceState != null) {
-            webView.restoreState(savedInstanceState);
-            if (webView.getUrl() == null) webView.loadUrl(START_URL);
-        } else {
-            webView.loadUrl(START_URL);
+            configureWebView();
+            if (savedInstanceState != null) {
+                webView.restoreState(savedInstanceState);
+                if (webView.getUrl() == null) webView.loadUrl(START_URL);
+            } else {
+                webView.loadUrl(START_URL);
+            }
+        } catch (Throwable t) {
+            Log.e(TAG, "WebView initialization failed", t);
+            showNativeFault("Android System WebView could not start", t);
+        }
+    }
+
+    private int faultRecursions = 0;
+
+    private void installCrashReporter() {
+        if ((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) == 0) return;
+        final Thread.UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
+            @Override
+            public void uncaughtException(Thread thread, Throwable throwable) {
+                Log.e(TAG, "Fatal crash", throwable);
+                if (Looper.myLooper() == Looper.getMainLooper() && faultRecursions < 3) {
+                    // We are on the UI thread and the Looper has unwound: render synchronously
+                    // and keep looping so the user can actually read/copy the report instead of
+                    // Android killing the process the moment this handler returns.
+                    faultRecursions++;
+                    showNativeFault("City Builder Pro hit an unexpected error", throwable);
+                    while (faultRecursions < 3) {
+                        try {
+                            Looper.loop();
+                        } catch (Throwable next) {
+                            faultRecursions++;
+                            Log.e(TAG, "Crash while showing fault screen", next);
+                            if (faultRecursions < 3) showNativeFault("City Builder Pro hit an unexpected error", next);
+                        }
+                    }
+                }
+                if (previous != null) previous.uncaughtException(thread, throwable);
+            }
+        });
+    }
+
+    private static String stackOf(Throwable t) {
+        StringWriter sw = new StringWriter();
+        t.printStackTrace(new PrintWriter(sw));
+        return sw.toString();
+    }
+
+    private String webViewInfo() {
+        try {
+            if (Build.VERSION.SDK_INT >= 26) {
+                PackageInfo pi = WebView.getCurrentWebViewPackage();
+                if (pi != null) return pi.packageName + " " + pi.versionName;
+            }
+        } catch (Throwable ignored) { /* optional */ }
+        return "unknown (API < 26 or provider missing)";
+    }
+
+    private void showNativeFault(String title, Throwable t) {
+        final String report = "City Builder Pro 0.1.1 (versionCode 2)\n"
+                + "Device SDK: " + Build.VERSION.SDK_INT + " (" + Build.MANUFACTURER + " " + Build.MODEL + ")\n"
+                + "WebView: " + webViewInfo() + "\n\n" + stackOf(t);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(Color.rgb(11, 17, 25));
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        int pad = (int) (20 * getResources().getDisplayMetrics().density);
+        col.setPadding(pad, pad, pad, pad);
+        TextView h = new TextView(this);
+        h.setText(title);
+        h.setTextColor(Color.rgb(252, 165, 165));
+        h.setTextSize(19);
+        col.addView(h);
+        TextView help = new TextView(this);
+        help.setText("Update \"Android System WebView\" and Chrome in the Play Store, then reopen. "
+                + "If it still fails, send this report (screenshot is fine).");
+        help.setTextColor(Color.rgb(203, 213, 225));
+        help.setTextSize(14);
+        help.setPadding(0, pad / 2, 0, pad / 2);
+        col.addView(help);
+        TextView body = new TextView(this);
+        body.setText(report);
+        body.setTextIsSelectable(true);
+        body.setTextColor(Color.rgb(226, 232, 240));
+        body.setTextSize(12);
+        col.addView(body);
+        Button store = new Button(this);
+        store.setText("Update Android System WebView");
+        store.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { openWebViewStore(); }
+        });
+        col.addView(store);
+        Button copy = new Button(this);
+        copy.setText("Copy error report");
+        copy.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null) {
+                    cm.setPrimaryClip(ClipData.newPlainText("City Builder Pro error", report));
+                    toast("Report copied — paste it to the developer.");
+                }
+            }
+        });
+        col.addView(copy);
+        scroll.addView(col);
+        setContentView(scroll);
+    }
+
+    private void openWebViewStore() {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=com.google.android.webview")));
+        } catch (ActivityNotFoundException ex) {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW,
+                        Uri.parse("https://play.google.com/store/apps/details?id=com.google.android.webview")));
+            } catch (ActivityNotFoundException ignored) {
+                toast("No Play Store or browser found. Enable/update Android System WebView in Settings > Apps.");
+            }
         }
     }
 
@@ -149,6 +277,24 @@ public class MainActivity extends Activity {
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request != null ? request.getUrl() : null;
                 return uri == null || !HOST.equalsIgnoreCase(uri.getHost());
+            }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                super.onReceivedError(view, request, error);
+                if (request != null && request.isForMainFrame()) {
+                    showNativeFault("Could not load the bundled game",
+                            new IOException(String.valueOf(error != null ? error.getDescription() : "main frame load error")));
+                }
+            }
+
+            @Override
+            public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse response) {
+                super.onReceivedHttpError(view, request, response);
+                if (request != null && request.isForMainFrame() && response != null) {
+                    showNativeFault("Bundled game file missing (HTTP " + response.getStatusCode() + ")",
+                            new IOException(request.getUrl() + " -> reinstall the APK"));
+                }
             }
 
             @Override
@@ -389,15 +535,16 @@ public class MainActivity extends Activity {
     public final class SaveBridge {
         @JavascriptInterface
         public String getAppInfo() {
-            String version = "0.1.0";
-            int code = 1;
+            String version = "0.1.1";
+            int code = 2;
             try {
                 PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
                 if (pi.versionName != null) version = pi.versionName;
                 code = pi.versionCode;
             } catch (PackageManager.NameNotFoundException ignored) { /* defaults */ }
             return "{\"platform\":\"android\",\"versionName\":\"" + version + "\",\"versionCode\":" + code
-                    + ",\"deviceSdk\":" + Build.VERSION.SDK_INT + ",\"minAppSdk\":24}";
+                    + ",\"deviceSdk\":" + Build.VERSION.SDK_INT + ",\"minAppSdk\":24,\"webView\":\""
+                    + webViewInfo().replace("\\", "").replace("\"", "'") + "\"}";
         }
 
         @JavascriptInterface

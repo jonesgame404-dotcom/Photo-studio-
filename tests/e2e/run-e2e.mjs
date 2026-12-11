@@ -140,6 +140,44 @@ async function main() {
     return { renderer: d.render.rendererName, drawCalls: d.render.drawCalls };
   });
 
+  await step('legacy Android WebView runtime: boots & opens New City with post-ES2017 builtins removed', async () => {
+    const legacy = await context.newPage();
+    const legacyErrors = [];
+    legacy.on('pageerror', (e) => legacyErrors.push(e.message));
+    await legacy.addInitScript(() => {
+      // Simulate an older Android System WebView (Chrome 61-class runtime).
+      delete Array.prototype.at;
+      delete Object.fromEntries;
+      delete Object.hasOwn;
+      delete window.structuredClone;
+      delete window.OffscreenCanvas;
+      try { Object.defineProperty(navigator, 'clipboard', { get: () => undefined, configurable: true }); } catch { /* ignore */ }
+    });
+    await legacy.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+    await legacy.waitForFunction(() => window.__cbp?.ready && document.getElementById('boot-splash')?.classList.contains('done'), null, { timeout: 40_000 });
+    const audit = await legacy.evaluate(() => window.__cbp.auditButtons());
+    assert.deepEqual(audit, []);
+    await legacy.click('[data-dlg="menu-new"]');
+    await legacy.waitForSelector('[data-dlg="new-start"]', { state: 'visible', timeout: 10_000 });
+    assert.deepEqual(legacyErrors, []);
+    await legacy.close();
+    return { unboundButtons: audit.length, pageErrors: legacyErrors.length };
+  });
+
+  await step('boot guard shows a readable diagnostic instead of hanging when a game chunk fails to load', async () => {
+    const broken = await context.newPage();
+    await broken.route('**/assets/index-*.js', (r) => r.abort());
+    await broken.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+    await broken.waitForSelector('#boot-fault', { state: 'visible', timeout: 15_000 });
+    const txt = await broken.textContent('#boot-fault-report');
+    assert.match(txt, /failed to load|Resource:/i);
+    assert.match(txt, /WebGL2:/);
+    await broken.screenshot({ path: path.join(outDir, '00-boot-fault.png') });
+    await broken.unroute('**/assets/index-*.js');
+    await broken.close();
+    return { diagnosticShown: true };
+  });
+
   await step('new city via real dialog form starts at 08:00 with clean HUD', async () => {
     const cont = page.locator('[data-dlg="menu-continue"]');
     if (await cont.count()) {

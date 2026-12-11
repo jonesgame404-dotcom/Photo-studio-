@@ -20,6 +20,7 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import crypto from 'node:crypto';
+import * as acorn from 'acorn';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { readLock, resolveToolchain, REPO_ROOT, which } from './toolchain.mjs';
@@ -387,6 +388,15 @@ export function verifyApk(apkPath, options = {}) {
   check('web.has_css_bundle', refs.some((r) => r.endsWith('.css')), refs.filter((r) => r.endsWith('.css')).join(', '));
   const webFiles = [...entries.keys()].filter((n) => n.startsWith('assets/www/') && !n.endsWith('/'));
   check('web.bundle_size', webFiles.length >= 4, `${webFiles.length} files under assets/www/`);
+  // Old-WebView boot guarantees must hold for the bytes actually inside the APK.
+  const guardMarkers = ['__cbpBootError', '__cbpBootDone', 'noModule', 'Object.fromEntries = function', 'window.globalThis = window'];
+  check('web.boot_guard', guardMarkers.every((m) => html.includes(m)), 'ES5 boot diagnostics + legacy shims embedded');
+  for (const name of webFiles.filter((n) => n.startsWith('assets/www/assets/') && n.endsWith('.js'))) {
+    let parseError = null;
+    try { acorn.parse(entries.get(name).data.toString('utf8'), { ecmaVersion: 2017, sourceType: 'module' }); }
+    catch (e) { parseError = e.message; }
+    check(`web.es2017:${path.basename(name)}`, !parseError, parseError || 'parses as ES2017 module (WebView 61+)');
+  }
 
   // Match against local dist/ and staged Android assets when available (proves APK ships this build).
   const distIndex = path.join(REPO_ROOT, 'dist', 'index.html');
@@ -530,6 +540,25 @@ export function verifyApk(apkPath, options = {}) {
       '  "certsSha256": sorted({c.sha256.hex() for c in (a.get_certificates() or [])}),',
       '  "dexCount": len(list(a.get_all_dex())),',
       '}',
+      'try:',
+      '    try:',
+      '        from androguard.core.dex import DEX',
+      '    except ImportError:',
+      '        from androguard.core.bytecodes.dvm import DEX',
+      '    dcls = 0; dmethods = 0; has_main = False',
+      '    for db in a.get_all_dex():',
+      '        vm = DEX(db)',
+      '        for cls in vm.get_classes():',
+      '            dcls += 1',
+      '            if cls.get_name() == "Lcom/citybuilderpro/app/MainActivity;": has_main = True',
+      '            for m in cls.get_methods():',
+      '                mc = m.get_code()',
+      '                if mc is None: continue',
+      '                for _ in mc.get_bc().get_instructions(): pass',
+      '                dmethods += 1',
+      '    res["dexClasses"] = dcls; res["dexMethods"] = dmethods; res["hasMainActivity"] = has_main',
+      'except Exception as ex:',
+      '    res["dexError"] = repr(ex)',
       'from loguru import logger',
       'logger.remove()',
       'print("CBP_AG_JSON:" + json.dumps(res))',
@@ -541,6 +570,8 @@ export function verifyApk(apkPath, options = {}) {
     const parsed = JSON.parse(agLine.slice('CBP_AG_JSON:'.length));
     check('androguard.valid_and_signed', parsed.validApk && parsed.v1 && parsed.v2 && parsed.v3 && parsed.dexCount >= 1, JSON.stringify(parsed));
     check('androguard.cert_matches', signerCertSha256.some((h) => parsed.certsSha256.includes(h)), 'signer cert matches independent parser');
+    check('androguard.dex_disassembly', !parsed.dexError && parsed.hasMainActivity && parsed.dexClasses >= 8 && parsed.dexMethods >= 40,
+      parsed.dexError || `${parsed.dexClasses} classes, ${parsed.dexMethods} methods fully disassembled, MainActivity present`);
     androguard = parsed;
   }
 

@@ -10,6 +10,116 @@
     <meta name="description" content="City Builder Pro — deterministic 3D city simulation in your browser: roads, zoning, utilities, citizens, transit, economy, weather and disasters." />
     <title>City Builder Pro</title>
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <script>
+      /* ES5-only boot guard: must run even when the WebView is too old to parse the
+         ES-module game bundle, so a startup failure NEVER leaves a silent black/splash screen. */
+      (function () {
+        // ES5 globals shim for WebViews < Chrome 71 (must precede the module bundle).
+        if (typeof globalThis === 'undefined') { window.globalThis = window; }
+        // Object.fromEntries (Chrome 73+) is used at module-eval time for catalog lookups.
+        if (!Object.fromEntries) {
+          Object.fromEntries = function (entries) {
+            var out = {};
+            var put = function (pair) { out[pair[0]] = pair[1]; };
+            if (Array.isArray(entries)) { for (var i = 0; i < entries.length; i++) put(entries[i]); return out; }
+            if (entries && typeof entries.forEach === 'function') { entries.forEach(put); return out; }
+            var it = entries[Symbol.iterator]();
+            var step;
+            while (!(step = it.next()).done) put(step.value);
+            return out;
+          };
+        }
+        var APP_VERSION = '0.1.1';
+        var done = false;
+        var timer = null;
+        window.__cbpVersion = APP_VERSION;
+
+        function text(id) { return document.getElementById(id); }
+        function diag(extra) {
+          var lines = ['City Builder Pro v' + APP_VERSION, 'URL: ' + location.href, 'UA: ' + navigator.userAgent];
+          try {
+            var c = document.createElement('canvas');
+            var gl2 = !!(c.getContext && c.getContext('webgl2'));
+            lines.push('WebGL2: ' + (gl2 ? 'yes' : 'NO'));
+          } catch (e) { lines.push('WebGL2: probe threw ' + e); }
+          try {
+            if (window.AndroidSaveBridge && window.AndroidSaveBridge.getAppInfo) {
+              lines.push('Android: ' + window.AndroidSaveBridge.getAppInfo());
+            }
+          } catch (e2) { lines.push('Android bridge error: ' + e2); }
+          if (extra) lines.push('', String(extra));
+          return lines.join('\n');
+        }
+
+        window.__cbpBootError = function (title, detail) {
+          var host = text('boot-fault');
+          if (!host) {
+            host = document.createElement('div');
+            host.id = 'boot-fault';
+            host.setAttribute('style', 'position:fixed;inset:0;z-index:99999;overflow:auto;background:#0b1119;color:#e8eef5;font:14px/1.5 system-ui,sans-serif;padding:22px;box-sizing:border-box;-webkit-overflow-scrolling:touch;');
+            (document.body || document.documentElement).appendChild(host);
+          }
+          var splash = text('boot-splash');
+          if (splash) splash.style.display = 'none';
+          var report = diag(detail);
+          host.innerHTML = '';
+          var h = document.createElement('h2');
+          h.setAttribute('style', 'margin:0 0 8px;color:#fca5a5;font-size:19px;');
+          h.textContent = title || 'City Builder Pro could not start';
+          var p = document.createElement('p');
+          p.setAttribute('style', 'margin:0 0 12px;color:#cbd5e1;max-width:640px;');
+          p.textContent = 'On Android, update "Android System WebView" and Chrome in the Play Store, then reopen the app. If this persists, send the report below (screenshot is fine).';
+          var pre = document.createElement('pre');
+          pre.id = 'boot-fault-report';
+          pre.setAttribute('style', 'white-space:pre-wrap;word-break:break-word;background:#111c2e;border:1px solid #2b3c54;border-radius:10px;padding:12px;font-size:12px;color:#fca5a5;user-select:text;-webkit-user-select:text;');
+          pre.textContent = report;
+          var retry = document.createElement('button');
+          retry.textContent = 'Retry';
+          retry.setAttribute('style', 'margin-top:12px;margin-right:8px;background:#1f6feb;color:#fff;border:0;border-radius:8px;padding:10px 18px;font-size:14px;');
+          retry.onclick = function () { location.reload(); };
+          host.appendChild(h);
+          host.appendChild(p);
+          host.appendChild(pre);
+          host.appendChild(retry);
+          var bar = document.querySelector('#boot-splash .boot-bar');
+          if (bar && bar.parentNode) bar.parentNode.removeChild(bar);
+        };
+
+        window.__cbpBootDone = function () {
+          done = true;
+          if (timer) { clearTimeout(timer); timer = null; }
+          var fault = text('boot-fault');
+          if (fault && fault.parentNode) fault.parentNode.removeChild(fault);
+        };
+
+        // Capture-phase listener also catches <script>/<link> resource load failures.
+        window.addEventListener('error', function (e) {
+          if (done) return;
+          var t = e && e.target;
+          if (t && (t.tagName === 'SCRIPT' || t.tagName === 'LINK')) {
+            window.__cbpBootError('A game file failed to load', 'Resource: ' + (t.src || t.href) + '\nReinstall the APK (Android) or check your connection (web).');
+          } else if (e && e.message) {
+            window.__cbpBootError('Startup error', e.message + (e.filename ? '\n' + e.filename + ':' + e.lineno : '') + (e.error && e.error.stack ? '\n' + e.error.stack : ''));
+          }
+        }, true);
+        window.addEventListener('unhandledrejection', function (e) {
+          if (done) return;
+          var r = e && e.reason;
+          window.__cbpBootError('Startup failed', (r && r.stack) ? r.stack : String(r));
+        });
+
+        // ES modules require Chrome/WebView 61+. Older engines silently ignore type="module".
+        var s = document.createElement('script');
+        if (!('noModule' in s)) {
+          window.addEventListener('DOMContentLoaded', function () {
+            window.__cbpBootError('WebView is too old', 'This WebView does not support ES modules (Chrome 61+ required).\nUpdate "Android System WebView" or Chrome from the Play Store.');
+          });
+        }
+        timer = setTimeout(function () {
+          if (!done) window.__cbpBootError('Startup timed out', 'The renderer did not become ready within 45 seconds.\nUpdate Android System WebView / Chrome and make sure hardware acceleration is enabled.');
+        }, 45000);
+      })();
+    </script>
   </head>
   <body>
     <div id="app"></div>
@@ -17,12 +127,13 @@
       <div class="boot-logo">CITY BUILDER <span>PRO</span></div>
       <div class="boot-bar"><i></i></div>
       <div class="boot-msg" id="boot-msg">Initializing WebGL renderer &amp; deterministic simulation…</div>
+      <div class="boot-msg" style="opacity:.55;margin-top:6px;font-size:10.5px;">v0.1.1</div>
     </div>
     <noscript>
       <div style="position:fixed;inset:0;display:grid;place-items:center;background:#0b1119;color:#e8eef5;font:16px system-ui;padding:24px;text-align:center">
-        City Builder Pro requires JavaScript and WebGL to run the live 3D city simulation.
+        City Builder Pro requires JavaScript and WebGL2 to run the live 3D city simulation.
       </div>
     </noscript>
-    <script type="module" src="./src/main.ts"></script>
+    <script type="module" crossorigin src="/src/main.ts"></script>
   </body>
 </html>

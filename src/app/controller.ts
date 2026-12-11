@@ -224,7 +224,8 @@ export class AppController {
     this.world = w;
     this.selection = { kind: 'none', id: 0 };
     this.disasterAim = null;
-    this.lastSimEventSeq = w.events.all().at(-1)?.seq ?? 0;
+    const allEvents = w.events.all();
+    this.lastSimEventSeq = allEvents.length > 0 ? allEvents[allEvents.length - 1].seq : 0;
     this.renderer.bindWorld(w);
     this.renderer.focusOn(0, 0, 230);
     this.panels.closeDrawer();

@@ -10,8 +10,8 @@ The simulation core is deterministic, engine-independent TypeScript. Rendering i
 
 ## Download the Android APK
 
-**Direct APK download (v0.1.0-debug, Android 7.0+ / minSdk 24):**
-`https://raw.githubusercontent.com/jonesgame404-dotcom/Photo-studio-/v0.1.0-debug/releases/v0.1.0-debug/city-builder-pro-0.1.0-debug.apk`
+**Direct APK download (v0.1.1-debug, Android 7.0+ / minSdk 24):**
+`https://raw.githubusercontent.com/jonesgame404-dotcom/Photo-studio-/v0.1.1-debug/releases/v0.1.1-debug/city-builder-pro-0.1.1-debug.apk`
 
 Signature-verified debug builds live under **`releases/<tag>/`** alongside their `.sha256`, `.verify.json` and build report, and are indexed on the **[GitHub Releases page](../../releases)**. Debug builds are **pre-releases**: allow *Install unknown apps* for your browser/Files app when Android prompts you. Verify the SHA-256 shown in the release notes / `.sha256` asset after downloading.
 
@@ -92,7 +92,8 @@ Keyboard shortcuts are ignored while typing in text fields.
 | `npm run android:toolchain` | Fetches & SHA-256-verifies the pinned CLI Android toolchain into `.cache/android-toolchain` |
 | `npm run android:assets` | Builds the web app and stages offline assets into `android/app/build/assets` |
 | `npm run android:apk` | Full debug APK build (web build + Java + DEX + pack + sign + verify) → `dist-apk/` |
-| `npm run verify:apk` | Deep APK rebuild verification + tamper-rejection self-test |
+| `npm run verify:apk` | Deep APK rebuild verification (incl. embedded ES2017 parse + full DEX disassembly) + tamper-rejection self-test |
+| `npm run check:compat` | Proves every `dist/` JS chunk parses as ES2017 (Android WebView 61+) and legacy shims/boot guard are present |
 | `npm run verify:all` | `verify` + `verify:apk` |
 
 ## Android APK (no Gradle / Android SDK required)
@@ -125,6 +126,18 @@ Optional external verifiers are detected automatically: `aapt2`, OpenSSL CMS, `a
 
 **Never commit private keys.** `.gitignore` excludes `*.keystore`, `*.jks`, `*.p12`, `*.pk8`, `*.x509.pem`, `dist/`, `dist-apk/`, `android/app/build/`, and `.cache/`.
 
+## Android compatibility & boot diagnostics (v0.1.1+)
+
+`v0.1.0` shipped ES2020 syntax (`??`, `?.`) and used `Object.fromEntries` / `Array.prototype.at` at module-load time. Devices with an older **Android System WebView** could not parse the bundle and stayed on the splash screen. Since `v0.1.1`:
+
+- The web bundle is transpiled to **Chrome 61 / ES2017** and every emitted chunk (including the copies **inside the APK**) is machine-verified with `acorn` to parse as ES2017.
+- ES5 shims for `globalThis` and `Object.fromEntries` run before the module bundle; no post-ES2017 builtins are required to boot (covered by an E2E step that deletes them).
+- An **ES5 boot guard** in `index.html` catches script/resource errors, promise rejections, missing ES-module support, missing WebGL2 and 45-second timeouts, and shows a readable on-screen report (WebView/UA, WebGL2 support, Android bridge info) instead of hanging.
+- `MainActivity` catches missing/broken **WebView provider** errors and main-thread crashes and shows a native report screen with a **Copy error report** button and an **Update Android System WebView** shortcut.
+- The APK verifier additionally **fully disassembles every DEX method** with androguard.
+
+If the app still fails on your device, open it once more and send the on-screen report text or a screenshot, plus whether it failed **during install** or **on launch**.
+
 ## Verification status
 
 Measured in the development sandbox (Linux x86-64, Node 22, headless Chromium **141** with **ANGLE / SwiftShader** software WebGL2):
@@ -135,7 +148,7 @@ Measured in the development sandbox (Linux x86-64, Node 22, headless Chromium **
 | Unit + regression | **79 / 79 passing** (9 Vitest files), including save/load parity, transit terminus flips, month-close ledger, live-traffic undo/redo routing |
 | Deterministic soak | **3 maps × 1,500 ticks** (plains, river, coast): twin-run digest parity, disasters + mid-run edits/undo/redo, export→import→continue twin parity, integrity & vehicle-pool bounds — all passing |
 | Performance bench | ~**350 ticks/sec** on a populated town (p50 ≈ 2.7 ms, p99 ≈ 4.7 ms per tick), ~3,250 road previews/sec — recorded in `test-results/perf-bench.json` (hardware-dependent, not a guarantee) |
-| Browser E2E | **13 / 13 steps passing** against the production `dist/` build: menu/button audit, new-city dialog, speed keys, mouse road chain + exact-cent undo/redo, touch pinch/twist, city growth, inspector repair & upgrade, all 17 overlays, unread alerts, save/rename/export/reload/import/tamper-reject, WebGL context loss & restore, phone landscape & portrait — **0 console errors, 0 page errors, 0 WebGL warnings** |
+| Browser E2E | **15 / 15 steps passing** against the production `dist/` build: menu/button audit, new-city dialog, speed keys, mouse road chain + exact-cent undo/redo, touch pinch/twist, city growth, inspector repair & upgrade, all 17 overlays, unread alerts, save/rename/export/reload/import/tamper-reject, WebGL context loss & restore, phone landscape & portrait — **0 console errors, 0 page errors, 0 WebGL warnings** |
 | Android debug APK | **51 checks PASS** — ECJ compile, DEX, `aapt2` badging, v1+v2+v3 signatures, AOSP v2/v3 digests, OpenSSL CMS, androguard deep parse, `dist/` asset parity; verifier self-test rejects flipped JS bytes and corrupted signing blocks |
 
 **Not yet verified / known limits:**

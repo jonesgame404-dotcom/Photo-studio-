@@ -14,6 +14,10 @@ declare global {
     };
     __cbpAndroidBack?: () => boolean;
     __cbpAndroidPause?: () => void;
+    /** ES5 boot guard installed inline in index.html (works even on very old WebViews). */
+    __cbpBootDone?: () => void;
+    __cbpBootError?: (title: string, detail: string) => void;
+    __cbpVersion?: string;
   }
 }
 
@@ -22,6 +26,10 @@ const splash = document.getElementById('boot-splash');
 const bootMsg = document.getElementById('boot-msg');
 
 function showFatal(title: string, detail: string): void {
+  if (window.__cbpBootError) {
+    window.__cbpBootError(title, detail);
+    return;
+  }
   if (!splash || !bootMsg) return;
   splash.classList.remove('done');
   splash.hidden = false;
@@ -39,11 +47,21 @@ function showFatal(title: string, detail: string): void {
 
 async function start(): Promise<void> {
   if (!appEl) return;
-  // Probe WebGL support early for a clear message instead of a blank canvas.
+  // Three.js r180 requires WebGL2. Probe explicitly so unsupported WebViews get a clear fix.
   const probe = document.createElement('canvas');
-  const gl = probe.getContext('webgl2') ?? probe.getContext('webgl');
+  let gl: WebGL2RenderingContext | null = null;
+  try {
+    gl = probe.getContext('webgl2') as WebGL2RenderingContext | null;
+  } catch (err) {
+    showFatal('WebGL2 could not be initialized.', String(err));
+    return;
+  }
   if (!gl) {
-    showFatal('WebGL is unavailable in this browser.', 'Enable hardware acceleration (or WebGL / SwiftShader) and reload. City Builder Pro renders a real-time 3D city and cannot start without WebGL.');
+    showFatal(
+      'WebGL2 is unavailable on this device.',
+      'City Builder Pro renders a real-time 3D city and needs WebGL2 (Chrome / Android System WebView 56+).\n'
+      + 'On Android: update "Android System WebView" and Chrome in the Play Store, and keep hardware acceleration enabled.',
+    );
     return;
   }
   gl.getExtension('WEBGL_lose_context')?.loseContext();
@@ -65,17 +83,15 @@ async function start(): Promise<void> {
     // Render one frame before fading splash so first paint is never black.
     app.hud.update(true);
     requestAnimationFrame(() => {
+      window.__cbpBootDone?.();
       splash?.classList.add('done');
       window.setTimeout(() => { if (splash) splash.hidden = true; }, 400);
     });
   } catch (err) {
     console.error('[CBP] boot failed', err);
-    showFatal('City Builder Pro could not start.', err instanceof Error ? `${err.name}: ${err.message}` : String(err));
+    const detail = err instanceof Error ? `${err.name}: ${err.message}\n${err.stack ?? ''}` : String(err);
+    showFatal('City Builder Pro could not start.', detail);
   }
 }
-
-window.addEventListener('unhandledrejection', (e) => {
-  console.error('[CBP] unhandled rejection', e.reason);
-});
 
 void start();

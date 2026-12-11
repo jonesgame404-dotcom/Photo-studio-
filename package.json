@@ -1,6 +1,6 @@
 {
   "name": "city-builder-pro",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "CITY BUILDER PRO \u2014 3D city-building and management simulation for Android (landscape) and WebGL2, with a deterministic, engine-independent simulation core.",
   "type": "module",
@@ -9,7 +9,7 @@
   },
   "scripts": {
     "dev": "vite --host 0.0.0.0 --port 5173",
-    "build": "tsc --noEmit -p tsconfig.json && vite build",
+    "build": "tsc --noEmit -p tsconfig.json && vite build && node scripts/check-web-compat.mjs",
     "preview": "vite preview --host 0.0.0.0 --port 4173",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
@@ -22,9 +22,10 @@
     "verify": "npm run typecheck && npm run test && npm run build && npm run test:e2e",
     "chromium:check": "node scripts/setup-headless-chromium.mjs --check",
     "android:toolchain": "node scripts/fetch-android-toolchain.mjs",
-    "verify:apk": "node scripts/build-apk.mjs --skip-web-build --deep && node scripts/verify-apk.mjs dist-apk/city-builder-pro-0.1.0-debug.apk --self-test",
+    "verify:apk": "node scripts/build-apk.mjs --skip-web-build --deep && node scripts/verify-apk.mjs dist-apk/city-builder-pro-0.1.1-debug.apk --self-test",
     "verify:all": "npm run verify && npm run verify:apk",
-    "apk:serve": "node scripts/serve-apk.mjs"
+    "apk:serve": "node scripts/serve-apk.mjs",
+    "check:compat": "node scripts/check-web-compat.mjs"
   },
   "dependencies": {
     "three": "^0.180.0"
@@ -33,6 +34,7 @@
     "@sparticuz/chromium": "^141.0.0",
     "@types/node": "^22.15.0",
     "@types/three": "^0.180.0",
+    "acorn": "^8.19.2",
     "apk_sign_ts": "^1.0.1",
     "playwright-core": "^1.56.0",
     "typescript": "^5.9.3",
