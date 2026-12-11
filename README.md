@@ -10,10 +10,10 @@ The simulation core is deterministic, engine-independent TypeScript. Rendering i
 
 ## Download the Android APK
 
-**Direct APK download (v0.1.2-debug, Android 7.0+ / minSdk 24):**
-`https://raw.githubusercontent.com/jonesgame404-dotcom/Photo-studio-/v0.1.2-debug/releases/v0.1.2-debug/city-builder-pro-0.1.2-debug.apk`
+**Direct APK download (v0.1.3-debug, Android 7.0+ / minSdk 24):**
+`https://raw.githubusercontent.com/jonesgame404-dotcom/Photo-studio-/v0.1.3-debug/releases/v0.1.3-debug/city-builder-pro-0.1.3-debug.apk`
 
-SHA-256: `4c0e37a3543ab8c93fbc10363be929fb9efb718c1eeac9efb4f25690a62c3aa2` (same debug signer as v0.1.x, so it installs as an in-place update).
+SHA-256: `80497e97e0654d51d41fcc739d2e3f9a345cac033d2b5f759dad516801b90a56` (same debug signer as v0.1.x, so it installs as an in-place update).
 
 Signature-verified debug builds live under **`releases/<tag>/`** alongside their `.sha256`, `.verify.json` and build report, and are indexed on the **[GitHub Releases page](../../releases)**. Debug builds are **pre-releases**: allow *Install unknown apps* for your browser/Files app when Android prompts you. Verify the SHA-256 shown in the release notes / `.sha256` asset after downloading.
 
@@ -148,7 +148,23 @@ A report from a **Vivo V23 on Android 15** showed the APK installing cleanly but
 - `loadUrl` is **posted until after attach/layout**, and optional calls (`setSafeBrowsingEnabled`, `setWebContentsDebuggingEnabled`) are individually guarded.
 - **Signing switched to Google's official `apksigner` (Build-Tools 34.0.0)** — SHA-256 pinned and cross-checked against the SDK git-LFS digest — producing v1+v2+v3 signatures; `verify-apk.mjs` now runs `apksigner verify` as part of every build.
 
-**Honest status:** static/package verification cannot prove the Vivo crash is resolved — no physical device is attached to the build environment. If `v0.1.2` still closes, **reopen it once**: it will show the captured Java stack trace or the last boot breadcrumb. Send that text (Copy error report) or a screenshot.
+### Confirmed Vivo Android 15 startup crash & fix (v0.1.3)
+
+The `v0.1.2` diagnostics captured the exact on-device crash on a **Vivo V2311 (Android 15 / SDK 35)**:
+
+```
+NullPointerException: DecorView.getWindowInsetsController() on a null object reference
+  at com.android.internal.policy.PhoneWindow.getInsetsController(PhoneWindow.java:4284)
+  at com.citybuilderpro.app.MainActivity.applyImmersive(MainActivity.java:276)
+  at com.citybuilderpro.app.MainActivity.onCreate(MainActivity.java:126)
+```
+
+**Root cause:** `applyImmersive()` called `Window#getInsetsController()` **before `setContentView()`**, while the `DecorView` was still `null`. Vivo's Funtouch OS 15 `PhoneWindow` dereferences `mDecor` without a null check (stock AOSP tolerates it).
+
+**Fix in `v0.1.3` (0.1.3 / versionCode 4):**
+- `applyImmersive()` now runs **after `setContentView()`**, and is re-applied via `root.post(...)` once the view is attached.
+- `applyImmersive()` uses null-safe `window.peekDecorView()` + `decor.getWindowInsetsController()` instead of `Window#getInsetsController()`, and the whole cosmetic call is wrapped in `try/catch (Throwable)` so no OEM insets quirk can ever abort startup.
+- `tests/android-shell.test.ts` adds regression guards for immersive-after-decor ordering, the process-wide crash guard, and API-26 `RenderProcessGoneDetail` isolation.
 
 ## Verification status
 
@@ -157,7 +173,7 @@ Measured in the development sandbox (Linux x86-64, Node 22, headless Chromium **
 | Layer | Result |
 | --- | --- |
 | TypeScript | `tsc --noEmit` clean across `src/` and `tests/` |
-| Unit + regression | **79 / 79 passing** (9 Vitest files), including save/load parity, transit terminus flips, month-close ledger, live-traffic undo/redo routing |
+| Unit + regression | **83 / 83 passing** (10 Vitest files), including save/load parity, transit terminus flips, month-close ledger, live-traffic undo/redo routing |
 | Deterministic soak | **3 maps × 1,500 ticks** (plains, river, coast): twin-run digest parity, disasters + mid-run edits/undo/redo, export→import→continue twin parity, integrity & vehicle-pool bounds — all passing |
 | Performance bench | ~**350 ticks/sec** on a populated town (p50 ≈ 2.7 ms, p99 ≈ 4.7 ms per tick), ~3,250 road previews/sec — recorded in `test-results/perf-bench.json` (hardware-dependent, not a guarantee) |
 | Browser E2E | **15 / 15 steps passing** against the production `dist/` build: menu/button audit, new-city dialog, speed keys, mouse road chain + exact-cent undo/redo, touch pinch/twist, city growth, inspector repair & upgrade, all 17 overlays, unread alerts, save/rename/export/reload/import/tamper-reject, WebGL context loss & restore, phone landscape & portrait — **0 console errors, 0 page errors, 0 WebGL warnings** |

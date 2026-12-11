@@ -123,7 +123,6 @@ public class MainActivity extends Activity {
         }
         CityApp.clearTrace(this);
         CityApp.trace(this, "activity-onCreate-clean");
-        applyImmersive();
 
         try {
             FrameLayout root = new FrameLayout(this);
@@ -135,6 +134,11 @@ public class MainActivity extends Activity {
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             root.addView(webView);
             setContentView(root);
+            CityApp.trace(this, "content-view-set");
+            // Immersive mode requires a created AND attached DecorView. Calling Window#getInsetsController()
+            // before setContentView() NPEs on OEM Android 15 builds (Vivo PhoneWindow dereferences null mDecor).
+            applyImmersive();
+            root.post(new Runnable() { @Override public void run() { applyImmersive(); } });
 
             configureWebView();
             CityApp.trace(this, "webview-configured");
@@ -271,22 +275,34 @@ public class MainActivity extends Activity {
     }
 
     private void applyImmersive() {
-        Window window = getWindow();
-        if (Build.VERSION.SDK_INT >= 30) {
-            final WindowInsetsController c = window.getInsetsController();
-            if (c != null) {
-                c.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
-                c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+        // Immersive flags are cosmetic: never let an OEM Window/Insets quirk crash startup.
+        try {
+            Window window = getWindow();
+            if (window == null) return;
+            if (Build.VERSION.SDK_INT >= 30) {
+                // peekDecorView() returns null until setContentView(); View#getWindowInsetsController()
+                // returns null until attached. Both are safe — unlike Window#getInsetsController(),
+                // which dereferences a null DecorView on Vivo/Funtouch OS 15 (SDK 35).
+                final View decor = window.peekDecorView();
+                if (decor == null) return;
+                final WindowInsetsController c = decor.getWindowInsetsController();
+                if (c != null) {
+                    c.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
+                    c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                }
+            } else {
+                final View decor = window.getDecorView();
+                if (decor == null) return;
+                decor.setSystemUiVisibility(
+                        View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                                | View.SYSTEM_UI_FLAG_FULLSCREEN
+                                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                                | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
             }
-        } else {
-            final View decor = window.getDecorView();
-            decor.setSystemUiVisibility(
-                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                            | View.SYSTEM_UI_FLAG_FULLSCREEN
-                            | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                            | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                            | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                            | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
+        } catch (Throwable t) {
+            Log.w(TAG, "applyImmersive skipped (non-fatal)", t);
         }
     }
 
@@ -421,8 +437,8 @@ public class MainActivity extends Activity {
     public final class SaveBridge {
         @JavascriptInterface
         public String getAppInfo() {
-            String version = "0.1.2";
-            int code = 3;
+            String version = "0.1.3";
+            int code = 4;
             try {
                 PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
                 if (pi.versionName != null) version = pi.versionName;
