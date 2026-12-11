@@ -9,6 +9,9 @@ import type { NewGameConfig } from '../sim/world/world';
 import type { SaveManager, SaveSlotId, UiSettings } from '../persistence/saves';
 import { formatMoney } from '../app/tools';
 import { esc, icon } from './icons';
+import { DEFAULT_REALISM, REALISM_TIERS, type RealismSettings, type RealismTier } from '../realism/settings';
+import { environmentBody, environmentStatusHtml, type EnvironmentBridge } from './environmentDialog';
+import { validateGeoSelection, type BackdropQuality } from '../tiles/environmentConfig';
 
 export interface DialogHandlers {
   onNewGame(cfg: NewGameConfig): void | Promise<void>;
@@ -25,10 +28,10 @@ export interface DialogHandlers {
   getSettings(): UiSettings;
   saves(): SaveManager;
   hasActiveCity(): boolean;
-  toast(msg: string, kind?: 'info' | 'success' | 'warning' | 'danger'): void;
+  toast(msg: string, kind?: 'info' | 'success' | 'warning' | 'danger', detail?: string): void;
 }
 
-export type DialogKind = 'none' | 'menu' | 'new' | 'saves' | 'settings' | 'help' | 'pause' | 'confirm' | 'rename';
+export type DialogKind = 'none' | 'menu' | 'new' | 'saves' | 'settings' | 'help' | 'pause' | 'confirm' | 'rename' | 'environment';
 
 const MODE_ORDER: GameMode[] = ['career', 'sandbox', 'realistic', 'creative', 'challenge'];
 const PRESETS: Array<GraphicsPreset | 'auto'> = ['auto', 'low', 'medium', 'high', 'ultra'];
@@ -40,6 +43,9 @@ export class DialogManager {
   private confirmCb: (() => void) | null = null;
   private savesMode: 'save' | 'load' = 'save';
   private menuTab: 'continue' | 'new' | 'load' = 'continue';
+  env: EnvironmentBridge | null = null;
+  envTab: 'google' | 'ogc' = 'google';
+  private envBusy = false;
 
   constructor(parent: HTMLElement, private h: DialogHandlers) {
     this.root = document.createElement('div');
@@ -84,6 +90,7 @@ export class DialogManager {
     else if (kind === 'pause') this.renderPause();
     else if (kind === 'confirm') this.renderConfirm(opts?.title ?? 'Are you sure?', opts?.message ?? '');
     else if (kind === 'rename') this.renderRename(opts?.title ?? '');
+    else if (kind === 'environment') this.renderEnvironment();
     this.focusFirst();
   }
 
@@ -137,6 +144,7 @@ export class DialogManager {
       case 'open-save': this.open('saves', { saveMode: 'save' }); break;
       case 'open-load': this.open('saves', { saveMode: 'load' }); break;
       case 'settings': this.open('settings'); break;
+      case 'open-environment': this.open('environment'); break;
       case 'help': this.open('help'); break;
       case 'rename-save': {
         const inp = this.root.querySelector<HTMLInputElement>('#rename-input');
@@ -181,6 +189,55 @@ export class DialogManager {
         this.renderSettings();
         break;
       }
+      case 'settings-realism-tier': {
+        const base = this.h.getSettings().realism ?? DEFAULT_REALISM;
+        this.updateSettings({ realism: { ...base, tier: el.dataset.value as RealismTier } });
+        this.renderSettings();
+        break;
+      }
+      case 'settings-realism-toggle': {
+        const base = this.h.getSettings().realism ?? DEFAULT_REALISM;
+        const key = el.dataset.key as keyof RealismSettings;
+        this.updateSettings({ realism: { ...base, [key]: !base[key] } });
+        this.renderSettings();
+        break;
+      }
+      case 'settings-photo-season': {
+        const base = this.h.getSettings().realism ?? DEFAULT_REALISM;
+        const v = el.dataset.value ?? 'auto';
+        this.updateSettings({ realism: { ...base, photoSeason: v === 'auto' ? null : (v as RealismSettings['photoSeason']) } });
+        this.renderSettings();
+        break;
+      }
+      case 'settings-photo-auto': {
+        const base = this.h.getSettings().realism ?? DEFAULT_REALISM;
+        this.updateSettings({ realism: { ...base, photoHour: null } });
+        this.renderSettings();
+        break;
+      }
+      case 'env-enable': {
+        if (!this.env || this.envBusy) break;
+        const geo = this.readEnvGeo();
+        if (!geo) break;
+        const key = this.root.querySelector<HTMLInputElement>('#env-key')?.value.trim() ?? '';
+        const remember = this.root.querySelector<HTMLInputElement>('#env-remember')?.checked ?? false;
+        if (!key && !this.env.hasStoredKey()) { this.h.toast('Enter your Google Maps Platform API key first.', 'warning'); break; }
+        await this.runEnv(() => this.env!.enableGoogle(geo, key, remember));
+        break;
+      }
+      case 'env-custom-enable': {
+        if (!this.env || this.envBusy) break;
+        const geo = this.readEnvGeo();
+        if (!geo) break;
+        const url = this.root.querySelector<HTMLInputElement>('#env-url')?.value.trim() ?? '';
+        if (!url) { this.h.toast('Enter a tileset.json URL.', 'warning'); break; }
+        await this.runEnv(() => this.env!.enableOgc(url, geo));
+        break;
+      }
+      case 'env-disable': this.env?.disable(); this.renderEnvironment(); break;
+      case 'env-recenter': this.env?.recenter(); this.h.toast('3D Earth region anchored at the camera target.', 'info'); break;
+      case 'env-retry': this.env?.retry(); this.renderEnvironment(); break;
+      case 'env-clear-key': this.env?.clearKey(); this.renderEnvironment(); this.h.toast('Session API key cleared.', 'info'); break;
       case 'settings-autosave': {
         const sec = Number(el.dataset.value) as UiSettings['autosaveSeconds'];
         this.updateSettings({ autosaveSeconds: sec });
@@ -188,7 +245,8 @@ export class DialogManager {
         break;
       }
       default: {
-        if (act.startsWith('save-slot:')) {
+        if (act.startsWith('env-tab:')) { this.envTab = act.slice(8) === 'ogc' ? 'ogc' : 'google'; this.renderEnvironment(); }
+        else if (act.startsWith('save-slot:')) {
           const slot = act.slice(10) as SaveSlotId;
           if (this.savesMode === 'save') await this.h.onSave(slot);
           else await this.h.onLoad(slot);
@@ -369,12 +427,38 @@ export class DialogManager {
 
   private renderSettings(): void {
     const s = this.h.getSettings();
+    const r: RealismSettings = { ...DEFAULT_REALISM, ...(s.realism ?? {}) };
+    const tierNames: Record<RealismTier, string> = { off: 'Off', balanced: 'Balanced', high: 'High', ultra: 'Ultra' };
+    const seasons = ['auto', 'spring', 'summer', 'autumn', 'winter'] as const;
+    const realismSection = `
+      <div class="field"><span class="field-label">Realistic 3D — PBR atmosphere</span>
+        <div class="choice-grid four">${REALISM_TIERS.map((t) => `<button class="choice-btn ${r.tier === t ? 'active' : ''}" data-dlg="settings-realism-tier" data-value="${t}">${tierNames[t]}</button>`).join('')}</div>
+        <div class="hint-text">Physical sky &amp; image-based lighting, reflective glass &amp; water, HDR tone mapping${r.tier === 'off' ? ' (currently standard rendering)' : ''}. High/Ultra add ambient occlusion &amp; volumetric clouds.</div>
+      </div>
+      ${r.tier !== 'off' ? `
+      ${toggleRow('ambientOcclusion', 'Ground-truth ambient occlusion (GTAO)', 'Contact shadows in corners, under bridges & between buildings.', r.ambientOcclusion, 'settings-realism-toggle')}
+      ${toggleRow('bloom', 'HDR bloom', 'Soft light bleed on sun glints, night windows & headlights.', r.bloom, 'settings-realism-toggle')}
+      ${toggleRow('volumetricClouds', 'Volumetric clouds', 'Raymarched cloud layer lit by the sun (High / Ultra).', r.volumetricClouds, 'settings-realism-toggle')}
+      ${toggleRow('reflectiveWater', 'Physically based water', 'Fresnel sky reflections, GGX sun glints & depth absorption.', r.reflectiveWater, 'settings-realism-toggle')}
+      ${toggleRow('seasonalPBR', 'Seasonal snow & rain wetness', 'Snow settles on roofs/terrain; rain darkens & polishes surfaces.', r.seasonalPBR, 'settings-realism-toggle')}
+      ${toggleRow('colorGrading', 'Cinematic color grading & vignette', 'Subtle filmic contrast, saturation & warm/cool balance.', r.colorGrading, 'settings-realism-toggle')}
+      ${toggleRow('occlusionCulling', 'Hardware occlusion culling (WebGL2)', 'Depth-prepass bounding-box queries hide placed towers blocked by foreground buildings.', r.occlusionCulling, 'settings-realism-toggle')}
+      ${toggleRow('antialiasing', 'SMAA anti-aliasing', 'Smooth edges when post-processing is active.', r.antialiasing, 'settings-realism-toggle')}
+      <div class="field"><span class="field-label">Photo mode — time &amp; season preview</span>
+        <label class="field">Time of day <strong id="photo-hour-val">${r.photoHour === null ? 'Auto (simulation)' : `${r.photoHour.toFixed(1)}h`}</strong>
+          <input id="set-photo-hour" type="range" min="0" max="24" step="0.5" value="${r.photoHour ?? 12}"/>
+        </label>
+        <button class="btn sm" data-dlg="settings-photo-auto">Use simulation clock</button>
+        <div class="choice-grid five" style="margin-top:8px">${seasons.map((se) => `<button class="choice-btn ${(r.photoSeason ?? 'auto') === se ? 'active' : ''}" data-dlg="settings-photo-season" data-value="${se}">${se[0].toUpperCase() + se.slice(1)}</button>`).join('')}</div>
+      </div>` : ''}`;
     const body = `
       <div class="field"><span class="field-label">Graphics quality</span>
         <div class="choice-grid five">${PRESETS.map((p) => `<button class="choice-btn ${s.preset === p ? 'active' : ''}" data-dlg="settings-preset" data-value="${p}">${p === 'auto' ? 'Auto' : p[0].toUpperCase() + p.slice(1)}</button>`).join('')}</div>
         <div class="hint-text">${presetSummary(s.preset)}</div>
       </div>
       ${toggleRow('autoQuality', 'Adaptive resolution & LOD', 'Steps render scale down when sustained FPS drops; steps back up when headroom returns.', s.autoQuality)}
+      ${realismSection}
+      <button class="btn" data-dlg="open-environment">${icon('map')} Google 3D Earth &amp; geographic backdrop…</button>
       <div class="field"><span class="field-label">Autosave interval</span>
         <div class="choice-grid four">${([0, 60, 120, 300] as const).map((v) => `<button class="choice-btn ${s.autosaveSeconds === v ? 'active' : ''}" data-dlg="settings-autosave" data-value="${v}">${v === 0 ? 'Off' : `${v / 60} min`}</button>`).join('')}</div>
       </div>
@@ -384,12 +468,76 @@ export class DialogManager {
         <input id="set-pan" type="range" min="0.5" max="2" step="0.1" value="${s.cameraPanSpeed}"/>
       </label>`;
     this.shell('Settings', body, { footer: '<button class="btn primary" data-dlg="close">Done</button>' });
+    this.root.querySelector<HTMLInputElement>('#set-photo-hour')?.addEventListener('input', (e) => {
+      const v = Number((e.target as HTMLInputElement).value);
+      const lbl = this.root.querySelector('#photo-hour-val');
+      if (lbl) lbl.textContent = `${v.toFixed(1)}h`;
+      const base = this.h.getSettings().realism ?? DEFAULT_REALISM;
+      this.updateSettings({ realism: { ...base, photoHour: v } });
+    });
     this.root.querySelector<HTMLInputElement>('#set-pan')?.addEventListener('input', (e) => {
       const v = Number((e.target as HTMLInputElement).value);
       const lbl = this.root.querySelector('#pan-val');
       if (lbl) lbl.textContent = `${v.toFixed(1)}×`;
       this.updateSettings({ cameraPanSpeed: v });
     });
+  }
+
+  private readEnvGeo(): { latDeg: number; lonDeg: number; radiusKm: number; quality: BackdropQuality } | null {
+    const q = (id: string) => this.root.querySelector<HTMLInputElement | HTMLSelectElement>(id)?.value ?? '';
+    const latDeg = Number(q('#env-lat')), lonDeg = Number(q('#env-lon'));
+    const radiusKm = Number(q('#env-radius')) || 2;
+    const quality = (q('#env-quality') || 'balanced') as BackdropQuality;
+    if (!Number.isFinite(latDeg) || !Number.isFinite(lonDeg)) { this.h.toast('Enter valid latitude / longitude.', 'warning'); return null; }
+    const geo = { latDeg, lonDeg, radiusKm, quality };
+    const invalid = validateGeoSelection(geo);
+    if (invalid) { this.h.toast(invalid, 'warning'); return null; }
+    return geo;
+  }
+
+  private async runEnv(fn: () => Promise<void>): Promise<void> {
+    this.envBusy = true;
+    this.updateEnvironmentStatus();
+    try {
+      await fn();
+      if (this.kind === 'environment') this.renderEnvironment();
+      this.h.toast('3D Earth backdrop enabled — streaming selected area.', 'success', 'Read-only · attribution shown on-screen · procedural terrain remains outside the region.');
+    } catch (err) {
+      this.h.toast('Could not enable 3D backdrop', 'danger', err instanceof Error ? err.message : String(err));
+      if (this.kind === 'environment') this.renderEnvironment();
+    } finally {
+      this.envBusy = false;
+    }
+  }
+
+  renderEnvironment(): void {
+    if (!this.env) { this.shell('3D Earth Environment', '<p>Backdrop service unavailable.</p>'); return; }
+    const cfg = this.env.getConfig();
+    const st = this.env.getStatus();
+    const body = environmentBody(cfg, st, this.env.hasStoredKey(), this.envTab);
+    const footer = `
+      ${st.state !== 'off' ? `<button class="btn" data-dlg="env-recenter" title="Move the streamed region to the current camera target">Anchor at camera</button>
+      <button class="btn" data-dlg="env-retry">Retry failed tiles</button>
+      <button class="btn danger" data-dlg="env-disable">Disable &amp; free memory</button>` : ''}
+      ${this.env.hasStoredKey() ? '<button class="btn sm" data-dlg="env-clear-key" title="Forget the tab-session API key">Forget key</button>' : ''}
+      <button class="btn primary" data-dlg="${this.envTab === 'google' ? 'env-enable' : 'env-custom-enable'}">${st.state === 'off' ? 'Stream this area' : 'Apply &amp; restart stream'}</button>`;
+    this.shell('Google 3D Earth Environment', body, { wide: true, footer });
+    this.root.querySelector<HTMLSelectElement>('#env-preset')?.addEventListener('change', (e) => {
+      const v = (e.target as HTMLSelectElement).value;
+      if (!v) return;
+      const [lat, lon] = v.split(',');
+      const li = this.root.querySelector<HTMLInputElement>('#env-lat');
+      const lo = this.root.querySelector<HTMLInputElement>('#env-lon');
+      if (li) li.value = lat;
+      if (lo) lo.value = lon;
+    });
+  }
+
+  /** Called by the frame loop while the dialog is open: live progress without clobbering inputs. */
+  updateEnvironmentStatus(): void {
+    if (this.kind !== 'environment' || !this.env) return;
+    const host = this.root.querySelector('#env-status');
+    if (host) host.innerHTML = environmentStatusHtml(this.env.getStatus(), this.env.getConfig());
   }
 
   private renderPause(): void {
@@ -495,8 +643,8 @@ function slotLabel(id: SaveSlotId): string {
   }
 }
 
-function toggleRow(key: keyof UiSettings, title: string, desc: string, on: boolean): string {
-  return `<button class="toggle-row" data-dlg="settings-toggle" data-key="${esc(key)}" role="switch" aria-checked="${on}">
+function toggleRow(key: string, title: string, desc: string, on: boolean, action = 'settings-toggle'): string {
+  return `<button class="toggle-row" data-dlg="${action}" data-key="${esc(key)}" role="switch" aria-checked="${on}">
     <span><strong>${esc(title)}</strong><small>${esc(desc)}</small></span>
     <span class="switch ${on ? 'on' : ''}"><span></span></span>
   </button>`;

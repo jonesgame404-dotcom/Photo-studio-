@@ -107,6 +107,14 @@ Browsers may drop the GPU context at any time (especially on Android).
 
 This is verified in E2E via `WEBGL_lose_context`: simulation drift ≤ 1 tick while lost, zero `INVALID_*` warnings after restore, and full draw-call/triangle counts on subsequent frames.
 
+## 5b. Photorealism, PBR asset studio & OGC 3D Tiles backdrop
+
+- **Photorealism (`src/realism/`)** — physical sky + sun/moon, seasonal sun path, ACES + bloom, contact shadows (GTAO on High/Ultra), cloud/rain/snow cover, PBR glass & curtain-wall night emissives, displaced water with shoreline discard, quality tiers (`standard`/`balanced`/`high`/`ultra`). Layer 1 (visibility-only) is reserved for beauty-pass FX and never participates in picking/occlusion.
+- **PBR asset library (`src/assets3d/`)** — 26 procedural PBR assets across 21 categories plus 10 bundled **KayKit CC0** GLBs (`public/models/manifest.json`, fetched & SHA-verified by `scripts/fetch-models.mjs`). Every asset builds LOD0/1/2 with shared repeat-keyed facade textures, pooled roof/underside materials, and mixed warm/cool emissive night maps. Repeat placements ≥ 4 use `InstancedMesh` batches; distant singles use `THREE.LOD`; WebGL2 occlusion queries cull hidden buildings.
+- **Editable models** — `world.customModels` persists placement, rotation, uniform scale and elevation offset in saves. `app/modelTool.ts` (`placeAt`) and `ui/assetStudio.ts` provide tap/drag placement, grid (8 m) & road snapping, inspect/rotate/scale/elevate, copy/paste, replace, undo/redo, and OBJ / GLB / glTF / FBX import (≤ 48 MB, textures ≤ 1024 px, IndexedDB `cbp-3d-assets`).
+- **Environment backdrop (`src/tiles/`)** — optional read-only `3d-tiles-renderer` backdrop: Google Photorealistic 3D Tiles (BYOK, RAM-only or opt-in per-tab `sessionStorage`, never written to saves) or any custom OGC 3D Tiles 1.0/1.1 `tileset.json`. Raw geo input is validated (lat ±85°, lon ±180°, radius 0.25–50 km) **before** clamping or network/session creation; SSE targets 24/12/6 and LRU tile budgets 192/320/512 MB. Custom tiles load with `up: '+z', recenter: false` so authored ground pivots sit on the terrain. Backdrop tiles are never editable, saved, or mixed with simulation state; attribution is rendered via `CBP_OGC_ATTRIBUTION` / Google credits. Android `onTrimMemory` → `__cbpAndroidTrimMemory` → `renderer.trimMemory()`.
+- **Verification** — `npm run verify` runs typecheck, 102 Vitest unit tests, production build + ES2017 WebView compat, the 15-scenario E2E suite, `test:assets3d` (38 browser checks incl. real FBX/glTF import, LOD/instancing/occlusion, local CC0 OGC fixture in `public/dev-fixtures/ogc-tiles/`), and `test:realism`.
+
 ## 6. Input, tools & UI
 
 - `input/inputRouter.ts` unifies mouse, Pointer Events and multi-touch (2-finger pinch/twist cancels road chains and orbits/zooms the camera), plus keyboard shortcuts. Keyboard handling ignores focused form fields.

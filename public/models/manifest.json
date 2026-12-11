@@ -1,0 +1,187 @@
+{
+  "generatedBy": "scripts/fetch-models.mjs",
+  "packs": [
+    {
+      "id": "kaykit-city-builder-bits",
+      "title": "KayKit — City Builder Bits 1.0",
+      "author": "Kay Lousberg (www.kaylousberg.com)",
+      "license": "CC0-1.0",
+      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "sourceUrl": "https://github.com/KayKit-Game-Assets/KayKit-City-Builder-Bits-1.0",
+      "mirrorUrl": "https://github.com/Malcolmnixon/KayKitCityBuilderBits",
+      "note": "Stylized CC0 GLBs. Photorealistic editable PBR buildings are generated in-engine; Google Photorealistic 3D Tiles (optional, BYOK) are a separate non-editable backdrop."
+    }
+  ],
+  "models": [
+    {
+      "id": "kk-house-a",
+      "name": "Corner House (CC0)",
+      "category": "houses",
+      "format": "glb",
+      "url": "models/kaykit/building_A_lit.glb",
+      "sha256": "ed6981e0bdd5ea4ae68f5e594df4b60c9706174508f88de2a8565fcd5b19bae3",
+      "bytes": 75844,
+      "source": "glb",
+      "scalable": false,
+      "footprint": [
+        10,
+        10
+      ],
+      "license": "CC0-1.0",
+      "attribution": "Kay Lousberg — KayKit City Builder Bits (kaylousberg.com), CC0"
+    },
+    {
+      "id": "kk-house-b",
+      "name": "Townhouse (CC0)",
+      "category": "houses",
+      "format": "glb",
+      "url": "models/kaykit/building_B_lit.glb",
+      "sha256": "39d5187bca071b2876d681fc23e88ed3b303145859519ce1fbc6140b94f54afe",
+      "bytes": 88640,
+      "source": "glb",
+      "scalable": false,
+      "footprint": [
+        10,
+        10
+      ],
+      "license": "CC0-1.0",
+      "attribution": "Kay Lousberg — KayKit City Builder Bits (kaylousberg.com), CC0"
+    },
+    {
+      "id": "kk-apartment-c",
+      "name": "Apartment Block C (CC0)",
+      "category": "apartments",
+      "format": "glb",
+      "url": "models/kaykit/building_C_lit.glb",
+      "sha256": "bfc05d0d8d19ec40f788659e874865d91ec1ed3abaec7d5332fa0fe39e550c98",
+      "bytes": 85724,
+      "source": "glb",
+      "scalable": false,
+      "footprint": [
+        12,
+        12
+      ],
+      "license": "CC0-1.0",
+      "attribution": "Kay Lousberg — KayKit City Builder Bits (kaylousberg.com), CC0"
+    },
+    {
+      "id": "kk-apartment-d",
+      "name": "Apartment Block D (CC0)",
+      "category": "apartments",
+      "format": "glb",
+      "url": "models/kaykit/building_D_lit.glb",
+      "sha256": "9eb68564e34aef8a2f6e9ef7b4fc71516bcd513ea93084c2e34ab30a18b5f96a",
+      "bytes": 94016,
+      "source": "glb",
+      "scalable": false,
+      "footprint": [
+        12,
+        12
+      ],
+      "license": "CC0-1.0",
+      "attribution": "Kay Lousberg — KayKit City Builder Bits (kaylousberg.com), CC0"
+    },
+    {
+      "id": "kk-office-e",
+      "name": "Office Midrise E (CC0)",
+      "category": "offices",
+      "format": "glb",
+      "url": "models/kaykit/building_E_lit.glb",
+      "sha256": "5695230da6a99da9c20fa27957a8ffd3a0e4be897f8c1ec37e4f2dac819b10c4",
+      "bytes": 111940,
+      "source": "glb",
+      "scalable": true,
+      "footprint": [
+        14,
+        14
+      ],
+      "license": "CC0-1.0",
+      "attribution": "Kay Lousberg — KayKit City Builder Bits (kaylousberg.com), CC0"
+    },
+    {
+      "id": "kk-office-f",
+      "name": "Office Midrise F (CC0)",
+      "category": "offices",
+      "format": "glb",
+      "url": "models/kaykit/building_F_lit.glb",
+      "sha256": "e5b6d92dfb0a1c2aab0c7fa7e07d5786e43cf6d27eadd6272f507b49f8aec961",
+      "bytes": 108276,
+      "source": "glb",
+      "scalable": true,
+      "footprint": [
+        14,
+        14
+      ],
+      "license": "CC0-1.0",
+      "attribution": "Kay Lousberg — KayKit City Builder Bits (kaylousberg.com), CC0"
+    },
+    {
+      "id": "kk-tower-g",
+      "name": "Highrise G (CC0)",
+      "category": "skyscrapers",
+      "format": "glb",
+      "url": "models/kaykit/building_G_lit.glb",
+      "sha256": "4f69f40b5431e3b3ffd0d7b632965c705f00dd77f1f2bc1766b8d16a36ea4d1f",
+      "bytes": 130008,
+      "source": "glb",
+      "scalable": true,
+      "footprint": [
+        16,
+        16
+      ],
+      "license": "CC0-1.0",
+      "attribution": "Kay Lousberg — KayKit City Builder Bits (kaylousberg.com), CC0"
+    },
+    {
+      "id": "kk-tower-h",
+      "name": "Highrise H (CC0)",
+      "category": "skyscrapers",
+      "format": "glb",
+      "url": "models/kaykit/building_H_lit.glb",
+      "sha256": "66f88573591ebf1744ed9169d718d4f11fa6beddc444ff393559b82b63b49067",
+      "bytes": 144420,
+      "source": "glb",
+      "scalable": true,
+      "footprint": [
+        16,
+        16
+      ],
+      "license": "CC0-1.0",
+      "attribution": "Kay Lousberg — KayKit City Builder Bits (kaylousberg.com), CC0"
+    },
+    {
+      "id": "kk-streetlight",
+      "name": "Streetlight (CC0)",
+      "category": "streetlights",
+      "format": "glb",
+      "url": "models/kaykit/streetlight_lit.glb",
+      "sha256": "bb8f9b3e3d48d7f040a34e6199a38033c9f64e187efb6934f1c894e3fe8e00ed",
+      "bytes": 29412,
+      "source": "glb",
+      "scalable": false,
+      "footprint": [
+        2,
+        2
+      ],
+      "license": "CC0-1.0",
+      "attribution": "Kay Lousberg — KayKit City Builder Bits (kaylousberg.com), CC0"
+    },
+    {
+      "id": "kk-traffic-signal",
+      "name": "Traffic Signal (CC0)",
+      "category": "traffic-signals",
+      "format": "glb",
+      "url": "models/kaykit/trafficlight_B_lit.glb",
+      "sha256": "97a8671e0b673854525ede53a08aafa0f87090502228580039a344536d9f3782",
+      "bytes": 58456,
+      "source": "glb",
+      "scalable": false,
+      "footprint": [
+        2,
+        2
+      ],
+      "license": "CC0-1.0",
+      "attribution": "Kay Lousberg — KayKit City Builder Bits (kaylousberg.com), CC0"
+    }
+  ]
+}

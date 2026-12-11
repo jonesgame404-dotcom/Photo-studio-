@@ -33,6 +33,8 @@ export interface PatchBundle {
 
 export interface CommandRecord {
   seq: number;
+  /** Monotonic wall-clock timestamp for cross-subsystem chronological undo (placed 3D models). */
+  ms?: number;
   tick: number;
   bundle: PatchBundle;
   /** Net cash posted on forward (refund - cost); inverse is posted on undo, forward again on redo. */
@@ -77,6 +79,7 @@ export class CommandHistory {
   push(tick: number, bundle: PatchBundle, netCashCents: number): CommandRecord {
     const rec: CommandRecord = {
       seq: this.seq++,
+      ms: typeof performance !== 'undefined' ? performance.now() : Date.now(),
       tick,
       bundle,
       netCashCents,

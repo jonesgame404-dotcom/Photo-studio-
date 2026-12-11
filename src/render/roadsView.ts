@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { patchStandardMaterial } from '../realism/materialFX';
 import { ROAD_DEFS } from '../sim/config/catalog';
 import { sampleHeight, type TerrainState } from '../sim/world/terrain';
 import {
@@ -67,6 +68,14 @@ export class RoadRenderer {
     };
     // Vertex colors let one asphalt material serve all road classes.
     this.mats.asphalt.vertexColors = true;
+  }
+
+  applyRealismMaterials(): void {
+    for (const [k, m] of Object.entries(this.mats)) {
+      if (k === 'white' || k === 'yellow' || k === 'debris') continue;
+      patchStandardMaterial(m, { snow: k === 'asphalt' ? 0.5 : 0.9, wet: 1, macro: 0.35 });
+      m.envMapIntensity = 0.5;
+    }
   }
 
   clearAll(): void {

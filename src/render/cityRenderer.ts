@@ -16,6 +16,12 @@ import { TerrainChunkRenderer } from './terrainChunks';
 import { createProceduralTextures, disposeTextures, type ProceduralTextures } from './textures';
 import { VehicleRenderer } from './vehiclesView';
 import { VegetationRenderer } from './vegetationView';
+import { RealismPipeline } from '../realism/pipeline';
+import { normalizeRealism, visualWeather, type RealismSettings, type VisualWeather } from '../realism/settings';
+import { AssetLibrary } from '../assets3d/library';
+import { CustomModelView } from '../realism/customModelView';
+import { WebGL2OcclusionCuller } from '../realism/occlusion';
+import { GoogleTilesBackdrop } from '../tiles/googleEnvironment';
 
 export interface FrameInteraction {
   ghost: GhostState;
@@ -43,6 +49,11 @@ export interface RenderStats {
   buildingsFar: number;
   pixelRatio: number;
   autoScale: number;
+  realismTier: string;
+  postPasses: number;
+  customModels: number;
+  instancedModels: number;
+  occludedModels: number;
   contextLost: boolean;
   webgl2: boolean;
   rendererName: string;
@@ -121,7 +132,7 @@ export class CityRenderer {
   private lastGoodEval = 0;
   private restoreRaf: number | null = null;
   private lastScaleNotice = 0;
-  private raycaster = new THREE.Raycaster();
+  private raycaster = (() => { const r = new THREE.Raycaster(); r.layers.enableAll(); return r; })();
   private ndc = new THREE.Vector2();
   private groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
   private planeHit = new THREE.Vector3();
@@ -131,12 +142,20 @@ export class CityRenderer {
   private webgl2 = false;
   private boundWorld: GameWorld | null = null;
   private timeSec = 0;
+  private realism!: RealismPipeline;
+  private realismSettings: RealismSettings;
+  readonly assetLibrary = new AssetLibrary();
+  readonly customModelView: CustomModelView;
+  readonly assetsReady: Promise<void>;
+  readonly occlusionCuller: WebGL2OcclusionCuller;
+  readonly tilesBackdrop: GoogleTilesBackdrop;
 
   readonly stats: RenderStats = {
     frame: 0, fps: 60, frameMs: 16.7, p95Ms: 16.7, drawCalls: 0, triangles: 0,
     geometries: 0, textures: 0, vehicles: 0, pedestrians: 0,
     buildingsNear: 0, buildingsFar: 0, pixelRatio: 1, autoScale: 1,
-    contextLost: false, webgl2: false, rendererName: 'unknown',
+    contextLost: false, webgl2: false, rendererName: 'unknown', realismTier: 'off', postPasses: 0,
+    customModels: 0, instancedModels: 0, occludedModels: 0,
   };
 
   constructor(private container: HTMLElement, private opts: CityRendererOptions = {}) {
@@ -218,14 +237,79 @@ export class CityRenderer {
         this.restoreRaf = null;
         if (this.sun.shadow.map) this.sun.shadow.map = null;
         this.renderer.shadowMap.needsUpdate = true;
+        this.realism.onContextRestore(this.renderer);
+        this.occlusionCuller.invalidate();
         this.resize(true);
         this.contextLost = false;
         this.opts.onContextRestored?.();
       });
     });
 
+    this.camera.layers.enable(1);
+    this.occlusionCuller = new WebGL2OcclusionCuller(this.renderer, this.scene);
+    this.customModelView = new CustomModelView(this.assetLibrary, this.occlusionCuller);
+    this.tilesBackdrop = new GoogleTilesBackdrop(this.renderer, this.camera);
+    this.scene.add(this.tilesBackdrop.anchor);
+    this.scene.add(this.customModelView.group, this.customModelView.overlayGroup);
+    this.customModelView.group.traverse((o) => o.layers.set(0));
+    this.assetsReady = this.assetLibrary.init().catch(() => undefined);
+    this.realismSettings = normalizeRealism(undefined, this.rendererName);
+    this.realism = new RealismPipeline({
+      scene: this.scene, camera: this.camera, renderer: this.renderer,
+      setRealismWater: (s) => this.terrainView.setRealismWater(s),
+    }, this.realismSettings);
+    this.terrainView.enableRealismPBR();
+    this.roadView.applyRealismMaterials();
+    this.vegView.applyRealismMaterials();
+    this.buildingView.applyRealismMaterials(this.realism.resolved.enabled);
+    // Transparent particle/xray pools must not contaminate GTAO's depth-normal G-buffer.
+    this.effectsView.group.traverse((o) => o.layers.set(1));
+    this.infraView.xrayGroup.traverse((o) => o.layers.set(1));
+
     this.applyPreset(this.presetName, true);
     this.resize(true);
+    this.setOcclusionCulling(true);
+  }
+
+  applyRealismSettings(s?: RealismSettings): void {
+    this.realismSettings = normalizeRealism(s, this.rendererName);
+    this.realism.configure(this.realismSettings);
+    const on = this.realism.resolved.enabled;
+    this.buildingView.applyRealismMaterials(on);
+    this.setOcclusionCulling(this.realismSettings.occlusionCulling);
+    if (!on) {
+      this.scene.background = new THREE.Color('#9ec5e2');
+      this.scene.environmentIntensity = 1;
+    }
+    this.resize(true);
+  }
+
+  get currentPreset(): PresetConfig { return this.effectivePreset(); }
+
+  /** Enables conservative WebGL2 hardware occlusion queries for large placed models. */
+  setOcclusionCulling(on: boolean): void {
+    this.occlusionCuller.enabled = on && this.occlusionCuller.supported;
+    if (this.occlusionCuller.enabled) this.occlusionCuller.setSize(this.lastW * this.stats.pixelRatio, this.lastH * this.stats.pixelRatio);
+  }
+
+  /** Android onTrimMemory / page backgrounding: release cached model templates & thumbnails. */
+  trimMemory(aggressive = false): void {
+    this.assetLibrary.trimMemory(aggressive);
+    if (aggressive) this.occlusionCuller.invalidate();
+  }
+
+  pickCustomModelLocal(localX: number, localY: number): number | null {
+    const rect = this.canvas.getBoundingClientRect();
+    const w = rect.width || this.lastW;
+    const h = rect.height || this.lastH;
+    if (w <= 0 || h <= 0) return null;
+    this.ndc.set((localX / w) * 2 - 1, -(localY / h) * 2 + 1);
+    this.raycaster.setFromCamera(this.ndc, this.camera);
+    return this.customModelView.pick(this.raycaster);
+  }
+
+  get realismInfo(): { tier: string; rendererName: string; resolved: unknown } {
+    return { tier: this.realismSettings.tier, rendererName: this.rendererName, resolved: this.realism.resolved };
   }
 
   /** Full rebind on new game / load / context restore. */
@@ -290,6 +374,8 @@ export class CityRenderer {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.stats.pixelRatio = this.renderer.getPixelRatio();
+    this.realism?.setSize(w, h, this.stats.pixelRatio);
+    this.occlusionCuller?.setSize(w * this.stats.pixelRatio, h * this.stats.pixelRatio);
   }
 
   panBy(dxPx: number, dyPx: number): void {
@@ -435,11 +521,25 @@ export class CityRenderer {
     }
 
     const p = this.effectivePreset();
+    const vw = visualWeather(world.weather, this.realismSettings);
+    const dataMode = world.activeOverlay !== 'none';
+    const visNight = this.realism.resolved.enabled ? vw.night01 : null;
+    this.terrainView.visualNight = visNight;
+    this.buildingView.visualNight = visNight;
+    this.vehicleView.visualNight = visNight;
+    this.assetLibrary.setNight(vw.night01);
     this.updateCamera(world, dtSec);
-    this.updateLighting(world, p);
+    this.updateLighting(world, p, vw);
+    const skySample = this.realism.update(world.weather, this.smoothTarget, this.sun.color, dataMode, this.timeSec, dtSec, this.camera.far);
+    if (skySample) {
+      // Match atmospheric fog to the physical sky horizon and keep distant city crisp.
+      this.fog.color.copy(skySample.horizon);
+      this.fog.density *= 0.68;
+      this.terrainView.setEnvironment(this.fog.color, this.fog.density, p.waterHighQuality);
+    }
 
     // Vegetation reads dirty sets before terrain drains them.
-    this.vegView.update(world, p);
+    this.vegView.update(world, p, this.realism.resolved.enabled ? { season: vw.season, snow01: vw.snowCover01 } : undefined);
     this.terrainView.update(world, this.timeSec, ui.showZones);
     this.roadView.update(world);
     this.infraView.update(world, ui.undergroundXray);
@@ -449,10 +549,20 @@ export class CityRenderer {
     this.previewView.setGridVisible(ui.showGrid);
     this.previewView.group.visible = !ui.cinematic;
     this.previewView.update(world, ui.ghost, ui.brush, ui.selection, this.timeSec);
+    this.customModelView.group.visible = world.activeOverlay === 'none' || world.activeOverlay === 'zoning';
+    this.customModelView.overlayGroup.visible = !ui.cinematic;
+    this.customModelView.update(world.customModels, this.camera, p, dtSec);
+    if (this.tilesBackdrop.active) this.tilesBackdrop.update();
 
     this.renderer.info.reset();
-    this.renderer.render(this.scene, this.camera);
+    if (this.realism.useComposer) this.realism.post.render(this.renderer, this.scene, this.camera, dtSec);
+    else this.renderer.render(this.scene, this.camera);
     this.stats.frame++;
+    this.stats.realismTier = this.realismSettings.tier;
+    this.stats.postPasses = this.realism.useComposer ? this.realism.post.activePasses : 0;
+    this.stats.customModels = this.customModelView.visibleModels;
+    this.stats.instancedModels = this.customModelView.instancedModels;
+    this.stats.occludedModels = this.occlusionCuller.culledCount;
 
     const frameMs = performance.now() - t0;
     this.trackPerformance(frameMs, dtSec);
@@ -472,8 +582,8 @@ export class CityRenderer {
     return this.stats;
   }
 
-  private updateLighting(world: GameWorld, p: PresetConfig): void {
-    const w = world.weather;
+  private updateLighting(world: GameWorld, p: PresetConfig, vw: VisualWeather): void {
+    const w = vw;
     const night = w.night01;
     const day = w.daylight01;
     const elev = Math.max(0.05, w.sunElevation);
@@ -485,7 +595,13 @@ export class CityRenderer {
     TMP_COLOR.lerp(STORM_SKY, w.cloud01 * 0.55 * (1 - night * 0.7));
     TMP_COLOR.lerp(FOG_SKY, w.fog01 * 0.7);
     if (dataMode) TMP_COLOR.copy(NIGHT_SKY).lerp(DAY_SKY, Math.max(0.45, day)).multiplyScalar(0.85);
-    (this.scene.background as THREE.Color).copy(TMP_COLOR);
+    if (this.realism.resolved.sky && !dataMode) {
+      this.scene.background = null;
+    } else {
+      const bg = this.scene.background as THREE.Color | null;
+      if (!bg || !(bg as THREE.Color).isColor) this.scene.background = new THREE.Color();
+      (this.scene.background as THREE.Color).copy(TMP_COLOR);
+    }
     this.fog.color.copy(TMP_COLOR);
     const baseDensity = 1 / Math.max(260, p.drawDistance * 1.35);
     this.fog.density = baseDensity + w.fog01 * 0.0045 + w.precipitation01 * 0.0009;
@@ -519,7 +635,14 @@ export class CityRenderer {
       this.hemi.color.set(night > 0.5 ? '#4a6390' : '#cfe6ff');
       this.hemi.groundColor.set('#5b6b4e');
       this.ambientNight.intensity = night * 0.6;
-      this.renderer.toneMappingExposure = 1.04 + night * 0.18 - w.cloud01 * 0.06;
+      if (this.realism.resolved.sky) {
+        // PMREM sky IBL now supplies the sky/hemisphere term: scale back the analytic hemi light
+        // so ambient is not double-counted (which washed out contrast & saturation).
+        this.hemi.intensity *= 0.42;
+        this.renderer.toneMappingExposure = 0.92 + night * 0.2 - w.cloud01 * 0.05;
+      } else {
+        this.renderer.toneMappingExposure = 1.04 + night * 0.18 - w.cloud01 * 0.06;
+      }
     }
 
     if (p.shadows) {
@@ -574,6 +697,11 @@ export class CityRenderer {
     this.vehicleView.dispose();
     this.effectsView.dispose();
     this.previewView.dispose();
+    this.realism.dispose();
+    this.customModelView.dispose();
+    this.occlusionCuller.dispose();
+    this.tilesBackdrop.dispose();
+    this.assetLibrary.dispose();
     disposeTextures(this.tex);
     this.sun.shadow.map?.dispose();
     this.renderer.dispose();

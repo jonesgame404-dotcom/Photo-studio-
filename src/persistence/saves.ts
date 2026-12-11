@@ -1,6 +1,7 @@
 import { fnv1aString } from '../sim/core/hash';
 import type { GraphicsPreset } from '../sim/core/types';
 import { GameWorld } from '../sim/world/world';
+import type { RealismSettings } from '../realism/settings';
 
 export const SAVE_MAGIC = 'CBPSAVE';
 export const SAVE_SCHEMA_VERSION = 1;
@@ -486,6 +487,8 @@ export interface UiSettings {
   cameraPanSpeed: number;
   showHints: boolean;
   lastSlot: SaveSlotId;
+  /** PBR / photorealistic rendering options; undefined auto-selects a tier for the GPU. */
+  realism?: RealismSettings;
 }
 
 export const DEFAULT_SETTINGS: UiSettings = {

@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { patchStandardMaterial } from '../realism/materialFX';
+import type { SkySample } from '../realism/skyEnvironment';
 import {
   CELL_SIZE,
   CHUNK_CELLS,
@@ -44,6 +46,8 @@ export class TerrainChunkRenderer {
   private chunks: ChunkEntry[] = [];
   private groundMat: THREE.MeshStandardMaterial;
   private waterMat: THREE.ShaderMaterial;
+  private realismWater = false;
+  visualNight: number | null = null;
   private zoneMat: THREE.MeshBasicMaterial;
   private lastOverlay: OverlayId | 'init' = 'init';
   private lastSnow = -1;
@@ -81,6 +85,10 @@ export class TerrainChunkRenderer {
         uHighQuality: { value: 1 },
         uFogColor: { value: new THREE.Color('#b9d3e6') },
         uFogDensity: { value: 0.0008 },
+        uRSunDir: { value: new THREE.Vector3(0.45, 0.75, 0.35) },
+        uRSunColor: { value: new THREE.Color('#fff4e0') },
+        uRZenith: { value: new THREE.Color('#2f6fc0') },
+        uRHorizon: { value: new THREE.Color('#bcd8ef') },
       },
       vertexShader: /* glsl */ `
         attribute float aBaseSurf;
@@ -112,6 +120,10 @@ export class TerrainChunkRenderer {
         uniform float uHighQuality;
         uniform vec3 uFogColor;
         uniform float uFogDensity;
+        uniform vec3 uRSunDir;
+        uniform vec3 uRSunColor;
+        uniform vec3 uRZenith;
+        uniform vec3 uRHorizon;
         varying float vDepth;
         varying vec3 vWorld;
         varying vec2 vUv;
@@ -124,9 +136,27 @@ export class TerrainChunkRenderer {
           vec3 viewDir = normalize(cameraPosition - vWorld);
           float fres = pow(1.0 - max(dot(nrm, viewDir), 0.0), 3.0);
           vec3 col = mix(uShallow, uDeep, clamp(d / 9.0, 0.0, 1.0));
-          vec3 sunDir = normalize(vec3(0.45, 0.75, 0.35));
-          float spec = pow(max(dot(reflect(-sunDir, nrm), viewDir), 0.0), uHighQuality > 0.5 ? 90.0 : 32.0) * (1.0 - uNight * 0.7);
-          col += fres * vec3(0.20, 0.28, 0.34) + spec * vec3(0.9, 0.95, 1.0);
+          #ifdef CBP_REALISM_WATER
+            // Physically based water: Schlick Fresnel (F0=0.02), analytic sky reflection,
+            // GGX sun glints and depth absorption, driven by the physical sky environment.
+            vec3 refl = reflect(-viewDir, nrm);
+            vec3 skyRefl = mix(uRHorizon, uRZenith, pow(clamp(refl.y, 0.0, 1.0), 0.55));
+            float fresR = 0.02 + 0.98 * pow(1.0 - max(dot(nrm, viewDir), 0.0), 5.0);
+            vec3 hv = normalize(uRSunDir + viewDir);
+            float ndh = max(dot(nrm, hv), 0.0);
+            float rough = 0.07 + uRain * 0.07;
+            float a2 = rough * rough;
+            float denom = ndh * ndh * (a2 - 1.0) + 1.0;
+            float ggx = a2 / (3.14159 * denom * denom);
+            float specR = min(ggx, 8.0) * max(dot(nrm, uRSunDir), 0.0) * (1.0 - uNight * 0.85);
+            col = col * (1.0 - fresR * 0.7) + skyRefl * fresR * (1.0 - uNight * 0.35);
+            col += uRSunColor * specR * 0.5;
+            col += uRSunColor * pow(max(dot(reflect(-uRSunDir, nrm), viewDir), 0.0), 260.0) * 0.7 * (1.0 - uNight * 0.8);
+          #else
+            vec3 sunDir = normalize(vec3(0.45, 0.75, 0.35));
+            float spec = pow(max(dot(reflect(-sunDir, nrm), viewDir), 0.0), uHighQuality > 0.5 ? 90.0 : 32.0) * (1.0 - uNight * 0.7);
+            col += fres * vec3(0.20, 0.28, 0.34) + spec * vec3(0.9, 0.95, 1.0);
+          #endif
           float foam = (1.0 - smoothstep(0.05, 0.75, d)) * (0.55 + 0.25 * sin(uTime * 2.5 + vWorld.x * 0.7 + vWorld.z * 0.5));
           col = mix(col, vec3(0.88, 0.95, 0.96), clamp(foam, 0.0, 0.75));
           col *= (1.0 - uNight * 0.55);
@@ -160,8 +190,10 @@ export class TerrainChunkRenderer {
       terrain.userData.chunkIndex = i;
       const water = new THREE.Mesh(new THREE.BufferGeometry(), this.waterMat);
       water.renderOrder = 2;
+      water.layers.set(1);
       water.userData.chunkIndex = i;
       const zones = new THREE.Mesh(new THREE.BufferGeometry(), this.zoneMat);
+      zones.layers.set(1);
       zones.renderOrder = 3;
       zones.visible = false;
       this.group.add(terrain, water, zones);
@@ -241,9 +273,31 @@ export class TerrainChunkRenderer {
     u.uTime.value = timeSec;
     u.uFlood.value = t.floodOffset;
     u.uSea.value = t.seaLevel;
-    u.uNight.value = this.dataNight >= 0 ? this.dataNight : world.weather.night01;
+    u.uNight.value = this.dataNight >= 0 ? this.dataNight : (this.visualNight ?? world.weather.night01);
     this.dataNight = -1;
     u.uRain.value = world.weather.precipitation01;
+  }
+
+  enableRealismPBR(): void {
+    patchStandardMaterial(this.groundMat, { snow: 1, wet: 0.55, macro: 0.85 });
+    this.groundMat.envMapIntensity = 0.6;
+  }
+
+  setRealismWater(s: SkySample | null): void {
+    const on = !!s;
+    if (on !== this.realismWater) {
+      this.realismWater = on;
+      if (on) this.waterMat.defines.CBP_REALISM_WATER = '';
+      else delete this.waterMat.defines.CBP_REALISM_WATER;
+      this.waterMat.needsUpdate = true;
+    }
+    if (s) {
+      const u = this.waterMat.uniforms;
+      u.uRSunDir.value.copy(s.sunDir);
+      u.uRSunColor.value.copy(s.sunColor);
+      u.uRZenith.value.copy(s.zenith);
+      u.uRHorizon.value.copy(s.horizon);
+    }
   }
 
   setEnvironment(fogColor: THREE.Color, fogDensity: number, highQuality: boolean): void {

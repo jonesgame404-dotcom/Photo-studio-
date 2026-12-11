@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { patchStandardMaterial } from '../realism/materialFX';
 import { MAP_CHUNKS } from '../sim/core/types';
 import type { PresetConfig } from '../sim/config/catalog';
 import type { GameWorld } from '../sim/world/world';
@@ -68,10 +69,15 @@ export class VegetationRenderer {
     }
   }
 
-  update(world: GameWorld, preset: PresetConfig): void {
+  applyRealismMaterials(): void {
+    patchStandardMaterial(this.leafMat, { snow: 0.85, wet: 0, macro: 0.2 });
+    patchStandardMaterial(this.trunkMat, { snow: 0.5, wet: 0.4, macro: 0.2 });
+  }
+
+  update(world: GameWorld, preset: PresetConfig, override?: { season?: string; snow01?: number }): void {
     const t = world.terrain;
-    const season = world.weather.season;
-    const snow = Math.round(world.weather.snowCover01 * 4);
+    const season = override?.season ?? world.weather.season;
+    const snow = Math.round((override?.snow01 ?? world.weather.snowCover01) * 4);
     const paletteChanged = season !== this.lastSeason || snow !== this.lastSnow || preset.vegetationDensity !== this.lastDensity;
     const versionChanged = this.forceAll || t._dirtyVegChunks.size > 0 || t.trees.length !== this.lastVegVersion;
     if (!paletteChanged && !versionChanged) return;

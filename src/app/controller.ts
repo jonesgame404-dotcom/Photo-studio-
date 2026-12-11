@@ -24,6 +24,12 @@ import { Hud, type PaletteId } from '../ui/hud';
 import { SidePanels, type DrawerTab } from '../ui/panels';
 import { DialogManager } from '../ui/dialogs';
 import type { TaxRates } from '../sim/economy/economy';
+import { ModelTool } from './modelTool';
+import { AssetStudio } from '../ui/assetStudio';
+import type { AssetCategory } from '../assets3d/catalog';
+import { groundY } from '../realism/customModels';
+import { sanitizeEnvironmentConfig, validateGeoSelection, type GeoSelection } from '../tiles/environmentConfig';
+import { esc } from '../ui/icons';
 
 interface AndroidSaveBridge {
   beginExport(filename: string, mime: string, totalChunks: number): string;
@@ -36,11 +42,15 @@ const HUD_EXACT = new Set([
   'zone-dezone', 'zone-district', 'b-snap-road', 'tr-loop', 'areas-aim', 'doz-all', 'doz-roads',
   'toggle-zones', 'toggle-grid', 'toggle-xray', 'toggle-minimap', 'toggle-cinematic',
   'tool-finish', 'tool-cancel', 'tool-inspect', 'pal-collapse', 'pal-expand', 'pal-close',
+  'asset-close', 'asset-import', 'asset-continuous', 'asset-paste', 'asset-focus', 'asset-deselect',
+  'asset-move-hint', 'asset-copy', 'asset-duplicate', 'asset-replace', 'asset-info', 'asset-delete',
+  'asset-cancel-replace', 'env-open',
 ]);
 const HUD_PREFIX = [
   'pal:', 'drawer:', 'speed:', 'road-class:', 'road-mode:', 'elev:', 'snap:', 'par-n:', 'par-gap:',
   'grid-r:', 'grid-c:', 'rb-r:', 'zone-type:', 'zone-brush:', 'brush-size:', 'build-cat:', 'build-def:',
   'b-angle:', 'infra-kind:', 'tr-mode:', 'terr-tool:', 'unlock-idx:', 'overlay:',
+  'asset-cat:', 'asset-pick:', 'asset-snap:', 'asset-rot:', 'asset-scale:', 'asset-elev:',
 ];
 const PANEL_EXACT = new Set([
   'focus-sel', 'close-inspector', 'close-drawer', 'b-upgrade', 'b-rot-cw', 'b-rot-ccw', 'b-repair', 'b-demolish',
@@ -56,8 +66,10 @@ const DLG_EXACT = new Set([
   'close', 'menu-continue', 'menu-new', 'menu-load', 'pause', 'resume', 'save-mode', 'load-mode',
   'open-save', 'open-load', 'settings', 'help', 'main-menu', 'confirm-yes', 'new-start', 'export',
   'import', 'settings-preset', 'settings-toggle', 'settings-autosave', 'rename-save',
+  'settings-realism-tier', 'settings-realism-toggle', 'settings-photo-season', 'settings-photo-auto',
+  'open-environment', 'env-enable', 'env-custom-enable', 'env-disable', 'env-recenter', 'env-retry', 'env-clear-key',
 ]);
-const DLG_PREFIX = ['save-slot:', 'del-slot:', 'continue-slot:'];
+const DLG_PREFIX = ['save-slot:', 'del-slot:', 'continue-slot:', 'env-tab:'];
 
 export function isKnownAction(act: string, kind: 'hud' | 'panel' | 'dlg'): boolean {
   if (kind === 'hud') return HUD_EXACT.has(act) || HUD_PREFIX.some((p) => act.startsWith(p) && act.length > p.length);
@@ -71,6 +83,8 @@ export class AppController {
   readonly saves: SaveManager;
   readonly autosave: AutosaveController;
   readonly tools: ToolController;
+  readonly modelTool: ModelTool;
+  readonly assetStudio: AssetStudio;
   readonly hud: Hud;
   readonly panels: SidePanels;
   readonly dialogs: DialogManager;
@@ -91,6 +105,12 @@ export class AppController {
   private speedBeforeModal = 1;
   private readyPromise: Promise<void>;
   private booted = false;
+  private modelDragging = false;
+  private attributionEl!: HTMLDivElement;
+  private lastEnvSync = 0;
+  private lastAttrKey = '';
+  private onVisibilityTrim = (): void => { if (document.hidden) this.renderer.trimMemory(false); };
+  private onPageHideTrim = (): void => { this.renderer.trimMemory(true); };
 
   constructor(readonly mount: HTMLElement) {
     this.viewport = document.createElement('div');
@@ -137,6 +157,32 @@ export class AppController {
       onChange: (a, el) => this.onHudChange(a, el),
     }, this.renderer);
 
+    this.modelTool = new ModelTool({
+      world: () => this.world,
+      renderer: () => this.renderer,
+      library: () => this.renderer.assetLibrary,
+      toast: (m, k, d) => this.hud.toast(m, k ?? 'info', d),
+      changed: () => { this.assetStudio?.refreshOptionsValues(); this.assetStudio?.refreshInspector(true); this.hud.invalidate(); },
+    });
+    this.assetStudio = new AssetStudio(mount, {
+      library: () => this.renderer.assetLibrary,
+      tool: () => this.modelTool,
+      onAction: (a, el) => this.onHudAction(a, el),
+      onOpenEnvironment: () => this.openEnvironmentDialog(),
+      onImportFiles: (files) => { void this.importAssetFiles(files); },
+    });
+    // Asset Studio lives outside #hud so it keeps its own scroll/search state; route its actions too.
+    const routeStudio = (e: Event) => {
+      const el = (e.target as HTMLElement).closest<HTMLElement>('[data-act]');
+      if (!el || el.hasAttribute('disabled')) return;
+      e.stopPropagation();
+      this.onHudAction(el.dataset.act!, el);
+    };
+    this.assetStudio.root.addEventListener('click', routeStudio);
+    this.assetStudio.inspector.addEventListener('click', routeStudio);
+    document.addEventListener('visibilitychange', this.onVisibilityTrim);
+    window.addEventListener('pagehide', this.onPageHideTrim);
+
     this.panels = new SidePanels(
       mount,
       () => ({ world: this.world, selection: this.selection, renderStats: this.renderer.stats, eventFilter: this.eventFilter, disasterAim: this.disasterAim }),
@@ -166,21 +212,62 @@ export class AppController {
       },
     });
 
+    this.attributionEl = document.createElement('div');
+    this.attributionEl.id = 'tiles-attributions';
+    this.attributionEl.hidden = true;
+    mount.appendChild(this.attributionEl);
+
+    this.dialogs.env = {
+      getConfig: () => this.renderer.tilesBackdrop.active ? this.renderer.tilesBackdrop.config : this.world.environment,
+      getStatus: () => this.renderer.tilesBackdrop.status,
+      hasStoredKey: () => this.renderer.tilesBackdrop.vault.hasKey,
+      enableGoogle: async (geo: GeoSelection, key: string, remember: boolean) => {
+        const invalid = validateGeoSelection(geo);
+        if (invalid) throw new Error(invalid);
+        const cfg = sanitizeEnvironmentConfig({ ...this.world.environment, provider: 'google', geo, anchorX: this.renderer.target.x, anchorZ: this.renderer.target.z });
+        await this.renderer.tilesBackdrop.enable(cfg, key, remember);
+        this.renderer.tilesBackdrop.positionAnchor(cfg.anchorX, groundY(this.world, cfg.anchorX, cfg.anchorZ) + 1.2, cfg.anchorZ);
+        this.world.environment = this.renderer.tilesBackdrop.config;
+        this.syncEnvironmentUi(true);
+      },
+      enableOgc: async (url: string, geo: GeoSelection) => {
+        const invalid = validateGeoSelection(geo);
+        if (invalid) throw new Error(invalid);
+        const cfg = sanitizeEnvironmentConfig({ ...this.world.environment, provider: 'ogc', customUrl: url, geo, anchorX: this.renderer.target.x, anchorZ: this.renderer.target.z });
+        await this.renderer.tilesBackdrop.enable(cfg);
+        this.renderer.tilesBackdrop.positionAnchor(cfg.anchorX, groundY(this.world, cfg.anchorX, cfg.anchorZ) + 0.4, cfg.anchorZ);
+        this.world.environment = this.renderer.tilesBackdrop.config;
+        this.syncEnvironmentUi(true);
+      },
+      disable: () => {
+        this.renderer.tilesBackdrop.disable();
+        this.world.environment = { ...this.world.environment, enabled: false };
+        this.syncEnvironmentUi(true);
+      },
+      recenter: () => {
+        const x = this.renderer.target.x, z = this.renderer.target.z;
+        this.renderer.tilesBackdrop.positionAnchor(x, groundY(this.world, x, z) + 1.2, z);
+        this.world.environment = this.renderer.tilesBackdrop.config;
+      },
+      retry: () => this.renderer.tilesBackdrop.retry(),
+      clearKey: () => this.renderer.tilesBackdrop.vault.clear(),
+    };
+
     this.autosave = new AutosaveController(this.saves, this.settings.autosaveSeconds, (msg, kind) => {
       this.hud.toast(msg, kind);
     });
 
     this.input = new InputRouter(this.renderer.canvas, {
-      dragIntent: () => this.tools.dragIntent,
+      dragIntent: () => (this.modelTool.mode === 'placing' ? 'pan' : this.modelTool.active ? 'tool' : this.tools.dragIntent),
       isModalOpen: () => this.dialogs.isOpen,
       onTap: (t) => this.onTap(t),
-      onSecondaryTap: () => { if (!this.dialogs.isOpen) { if (this.disasterAim) this.disasterAim = null; else this.tools.secondaryTap(); } },
+      onSecondaryTap: () => { if (!this.dialogs.isOpen) { if (this.modelTool.cancel()) return; if (this.disasterAim) this.disasterAim = null; else this.tools.secondaryTap(); } },
       onDoubleTap: (t) => { if (!this.dialogs.isOpen) this.tools.doubleTap(t.x, t.y); },
       onHover: (p) => this.onHover(p),
-      onStrokeStart: (s) => { if (!this.dialogs.isOpen) this.tools.strokeStart(s.x, s.y, s.shiftKey); },
-      onStrokeMove: (s) => { if (!this.dialogs.isOpen) this.tools.strokeMove(s.x, s.y); },
-      onStrokeEnd: (s) => { if (!this.dialogs.isOpen) this.tools.strokeEnd(s.x, s.y); },
-      onStrokeCancel: () => this.tools.strokeCancel(),
+      onStrokeStart: (s) => { if (this.dialogs.isOpen) return; this.modelDragging = this.modelTool.strokeStart(s.x, s.y); if (!this.modelDragging) this.tools.strokeStart(s.x, s.y, s.shiftKey); },
+      onStrokeMove: (s) => { if (this.dialogs.isOpen) return; if (this.modelDragging) this.modelTool.strokeMove(s.x, s.y); else this.tools.strokeMove(s.x, s.y); },
+      onStrokeEnd: (s) => { if (this.dialogs.isOpen) return; if (this.modelDragging) { this.modelDragging = false; this.modelTool.strokeEnd(); } else this.tools.strokeEnd(s.x, s.y); },
+      onStrokeCancel: () => { if (this.modelDragging) { this.modelDragging = false; this.modelTool.strokeCancel(); } else this.tools.strokeCancel(); },
       onPan: (dx, dy) => { const k = this.settings.cameraPanSpeed; this.renderer.panBy(dx * k, dy * k); },
       onRotate: (dx, dy) => this.renderer.rotateBy(dx, dy),
       onZoom: (f, anchor) => {
@@ -201,6 +288,7 @@ export class AppController {
   private async boot(): Promise<void> {
     try { this.settings = { ...DEFAULT_SETTINGS, ...(await loadSettings(this.saves.store)) }; } catch { /* defaults */ }
     this.applySettings(this.settings, false);
+    await this.renderer.assetsReady;
     this.autosave.intervalSeconds = this.settings.autosaveSeconds;
     this.booted = true;
     this.lastFrameMs = performance.now();
@@ -221,12 +309,16 @@ export class AppController {
 
   private bindNewWorld(w: GameWorld): void {
     this.tools.cancel(true);
+    this.modelTool.reset();
+    this.assetStudio.close();
+    this.modelDragging = false;
     this.world = w;
     this.selection = { kind: 'none', id: 0 };
     this.disasterAim = null;
     const allEvents = w.events.all();
     this.lastSimEventSeq = allEvents.length > 0 ? allEvents[allEvents.length - 1].seq : 0;
     this.renderer.bindWorld(w);
+    this.restoreEnvironmentBackdrop(w);
     this.renderer.focusOn(0, 0, 230);
     this.panels.closeDrawer();
     this.panels.invalidate();
@@ -323,6 +415,7 @@ export class AppController {
       this.renderer.setAutoQuality(s.autoQuality);
       this.renderer.applyPreset(s.preset as GraphicsPreset);
     }
+    this.renderer.applyRealismSettings(s.realism);
     if (this.autosave) this.autosave.intervalSeconds = s.autosaveSeconds;
     if (persist) void saveSettings(this.saves.store, this.settings).catch(() => undefined);
     this.hud.invalidate();
@@ -379,6 +472,9 @@ export class AppController {
       this.lastHudMs = now;
       this.hud.update(false, stats, this.panels.tab);
     }
+    if (now - this.lastEnvSync > 500) { this.lastEnvSync = now; this.syncEnvironmentUi(); }
+    this.assetStudio.inspector.classList.toggle('cinematic-hidden', this.hud.cinematic);
+    this.assetStudio.refreshInspector();
     if (now - this.lastPanelMs > 450) {
       this.lastPanelMs = now;
       this.panels.refresh();
@@ -402,6 +498,11 @@ export class AppController {
 
   private onTap(t: TapInfo): void {
     if (this.dialogs.isOpen) return;
+    if (this.modelTool.active) { this.modelTool.tap(t.x, t.y, t.shiftKey); return; }
+    if (this.tools.state.kind === 'inspect') {
+      const mid = this.renderer.pickCustomModelLocal(t.x, t.y);
+      if (mid !== null) { this.selection = { kind: 'none', id: 0 }; this.panels.invalidate(); this.modelTool.select(mid); return; }
+    }
     const g = this.renderer.screenToGroundLocal(t.x, t.y, this.world);
     if (!g) return;
     if (this.disasterAim) {
@@ -446,6 +547,7 @@ export class AppController {
 
   private onHover(p: ScreenPoint | null): void {
     if (this.dialogs.isOpen) return;
+    if (this.modelTool.mode === 'placing') { if (p) this.modelTool.hover(p.x, p.y); return; }
     if (!p) { this.tools.clearHover(); this.lastHoverKey = ''; return; }
     const key = `${Math.round(p.x)}:${Math.round(p.y)}`;
     if (key === this.lastHoverKey) return;
@@ -491,6 +593,24 @@ export class AppController {
       return;
     }
     switch (act) {
+      case 'env-open': this.openEnvironmentDialog(); return;
+      case 'asset-close': this.openPalette('inspect'); return;
+      case 'asset-import': this.assetStudio.triggerImport(); return;
+      case 'asset-continuous': this.modelTool.continuous = !this.modelTool.continuous; this.assetStudio.renderAll(); return;
+      case 'asset-paste': this.modelTool.pasteAt(); return;
+      case 'asset-copy': this.modelTool.copy(); this.assetStudio.renderAll(); return;
+      case 'asset-duplicate': this.modelTool.duplicate(); return;
+      case 'asset-delete': this.modelTool.remove(); return;
+      case 'asset-replace': {
+        const id = this.modelTool.selectedId;
+        if (id !== null) { this.modelTool.beginReplace(id); this.openPalette('models'); this.assetStudio.renderAll(); }
+        return;
+      }
+      case 'asset-cancel-replace': this.modelTool.cancel(); this.assetStudio.renderAll(); return;
+      case 'asset-info': this.assetStudio.toggleDetails(); return;
+      case 'asset-deselect': this.modelTool.select(null); return;
+      case 'asset-focus': { const m = this.modelTool.selected; if (m) this.renderer.focusOn(m.x, m.z, Math.min(this.renderer.distance, 120)); return; }
+      case 'asset-move-hint': this.hud.toast('Drag the selected model with one finger or left mouse. Two fingers pan/zoom; R/T rotate.', 'info'); return;
       case 'open-pause': this.openPause(); return;
       case 'open-settings': this.dialogs.open('settings'); return;
       case 'rename-city': this.dialogs.open('rename', { title: w.config.cityName }); return;
@@ -534,6 +654,25 @@ export class AppController {
       default: break;
     }
 
+    if (act.startsWith('asset-cat:')) { this.assetStudio.setCategory(arg(act) as AssetCategory | 'all' | 'imported'); return; }
+    else if (act.startsWith('asset-pick:')) {
+      const id = arg(act);
+      if (this.modelTool.replacingId !== null) { void this.modelTool.applyReplacement(id).then(() => this.assetStudio.renderAll()); }
+      else { void this.modelTool.beginPlace(id); this.assetStudio.renderAll(); this.hud.toast('Tap the map to place. Drag after placing to move; R/T rotates.', 'info'); }
+      return;
+    }
+    else if (act.startsWith('asset-snap:')) {
+      const k = arg(act);
+      const sn = this.modelTool.snap;
+      if (k === 'road') sn.roadSnap = !sn.roadSnap;
+      else if (k === 'grid') sn.gridSnap = !sn.gridSnap;
+      else if (k === 'angle') sn.angleSnap = !sn.angleSnap;
+      this.assetStudio.renderAll();
+      return;
+    }
+    else if (act.startsWith('asset-rot:')) { this.modelTool.rotate((num(act) * Math.PI) / 180); return; }
+    else if (act.startsWith('asset-scale:')) { this.modelTool.adjustScale(num(act)); this.assetStudio.refreshOptionsValues(); return; }
+    else if (act.startsWith('asset-elev:')) { this.modelTool.adjustElevation(num(act)); this.assetStudio.refreshOptionsValues(); return; }
     if (act.startsWith('speed:')) w.setSpeed(num(act));
     else if (act.startsWith('road-class:')) {
       const rc = arg(act) as RoadClassId;
@@ -597,6 +736,15 @@ export class AppController {
   }
 
   private openPalette(id: PaletteId): void {
+    if (id !== 'models') { this.assetStudio.close(); if (this.modelTool.replacingId === null) this.modelTool.cancel(); }
+    if (id === 'models') {
+      this.tools.cancel(true);
+      this.tools.activate({ kind: 'inspect', group: 'inspect', label: 'Inspect' });
+      this.selection = { kind: 'none', id: 0 };
+      this.hud.setPalette('models', true);
+      this.assetStudio.open();
+      return;
+    }
     const t = this.tools;
     const s = t.state;
     if (id === 'inspect' || id === 'none') {
@@ -815,6 +963,8 @@ export class AppController {
   }
 
   private afterWorldEdit(): void {
+    if (this.modelTool.selectedId !== null && !this.world.customModels.models.has(this.modelTool.selectedId)) this.modelTool.select(null);
+    this.assetStudio.refreshInspector(true);
     this.hud.invalidate();
     this.panels.invalidate();
     this.hud.update(true, this.renderer.stats, this.panels.tab);
@@ -843,6 +993,8 @@ export class AppController {
   }
 
   private focusSelection(): void {
+    const m = this.modelTool.selected;
+    if (m) { this.renderer.focusOn(m.x, m.z, Math.min(this.renderer.distance, 120)); return; }
     const s = this.selection;
     const w = this.world;
     if (s.kind === 'building') {
@@ -871,6 +1023,7 @@ export class AppController {
     const w = this.world;
     if (a === 'cancel') {
       if (this.dialogs.back()) { this.hud.invalidate(); return; }
+      if (this.modelTool.cancel()) return;
       if (this.disasterAim) { this.disasterAim = null; this.panels.invalidate(); return; }
       if (this.tools.cancel()) return;
       if (this.panels.tab !== 'none') { this.panels.closeDrawer(); this.hud.invalidate(); return; }
@@ -889,11 +1042,15 @@ export class AppController {
       case 'speed-4': w.setSpeed(3); break;
       case 'undo': this.onHudAction('undo', this.mount); return;
       case 'redo': this.onHudAction('redo', this.mount); return;
-      case 'demolish-selected': this.demolishSelected(); return;
+      case 'demolish-selected': if (this.modelTool.selectedId !== null) { this.modelTool.remove(); return; } this.demolishSelected(); return;
+      case 'model-copy': this.modelTool.copy(); return;
+      case 'model-paste': this.modelTool.pasteAt(); return;
+      case 'model-duplicate': this.modelTool.duplicate(); return;
       case 'rotate-building-cw':
       case 'rotate-building-ccw': {
         const delta = a === 'rotate-building-cw' ? Math.PI / 12 : -Math.PI / 12;
-        if (this.tools.state.kind === 'building') this.tools.rotatePlacement(delta);
+        if (this.modelTool.active) this.modelTool.rotate(delta);
+        else if (this.tools.state.kind === 'building') this.tools.rotatePlacement(delta);
         else if (this.selection.kind === 'building') this.onPanelAction(a === 'rotate-building-cw' ? 'b-rot-cw' : 'b-rot-ccw', this.mount);
         break;
       }
@@ -903,14 +1060,76 @@ export class AppController {
       case 'toggle-zones': this.hud.showZones = !this.hud.showZones; break;
       case 'toggle-cinematic': this.hud.setCinematic(!this.hud.cinematic); break;
       case 'toggle-minimap': this.hud.showMinimap = !this.hud.showMinimap; break;
-      case 'elev-up': this.tools.stepElevation(1); break;
-      case 'elev-down': this.tools.stepElevation(-1); break;
+      case 'elev-up': if (this.modelTool.active) this.modelTool.adjustElevation(2); else this.tools.stepElevation(1); break;
+      case 'elev-down': if (this.modelTool.active) this.modelTool.adjustElevation(-2); else this.tools.stepElevation(-1); break;
       case 'finish-chain': this.tools.finishChain(); break;
       case 'help': this.dialogs.open('help'); break;
       case 'quick-save': void this.saveToSlot('quick'); break;
       case 'quick-load': void this.loadFromSlot('quick'); break;
     }
     this.hud.update(true, this.renderer.stats, this.panels.tab);
+  }
+
+  private async importAssetFiles(files: FileList): Promise<void> {
+    const list = Array.from(files);
+    const mtl = list.find((f) => f.name.toLowerCase().endsWith('.mtl'));
+    const models = list.filter((f) => !f.name.toLowerCase().endsWith('.mtl'));
+    if (!models.length) { this.hud.toast('Select a .glb, .gltf, .fbx or .obj file (optional .mtl alongside OBJ).', 'warning'); return; }
+    try {
+      const mtlBuffer = mtl ? await mtl.arrayBuffer() : undefined;
+      for (const f of models) {
+        const buffer = await f.arrayBuffer();
+        const def = await this.renderer.assetLibrary.importFile({ name: f.name, buffer, mtlBuffer });
+        this.hud.toast(`Imported ${def.name} (${def.format.toUpperCase()}).`, 'success', 'Saved locally in IndexedDB · LOD0/1/2 generated.');
+      }
+      this.assetStudio.setCategory('imported');
+    } catch (err) {
+      this.hud.toast('Model import failed', 'danger', err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  private openEnvironmentDialog(): void {
+    this.dialogs.envTab = this.world.environment.provider === 'ogc' ? 'ogc' : 'google';
+    this.dialogs.open('environment');
+  }
+
+  /** Restores a saved backdrop config without ever persisting keys or tile payloads. */
+  private restoreEnvironmentBackdrop(w: GameWorld): void {
+    this.renderer.tilesBackdrop.disable();
+    this.syncEnvironmentUi(true);
+    const env = w.environment;
+    if (!env.enabled) return;
+    const y = groundY(w, env.anchorX, env.anchorZ) + (env.provider === 'google' ? 1.2 : 0.4);
+    if (env.provider === 'ogc' && env.customUrl) {
+      void this.renderer.tilesBackdrop.enable(env).then(() => {
+        if (this.world === w) this.renderer.tilesBackdrop.positionAnchor(env.anchorX, y, env.anchorZ);
+      }).catch((err) => this.hud.toast('Saved 3D backdrop could not resume', 'warning', err instanceof Error ? err.message : String(err)));
+    } else if (this.renderer.tilesBackdrop.vault.hasKey) {
+      void this.renderer.tilesBackdrop.enable(env).then(() => {
+        if (this.world === w) this.renderer.tilesBackdrop.positionAnchor(env.anchorX, y, env.anchorZ);
+      }).catch(() => this.hud.toast('Google 3D backdrop paused — re-enter your API key in 3D Earth.', 'warning'));
+    } else {
+      this.hud.toast('This city uses a Google 3D Earth backdrop.', 'info', 'For security your API key is not saved — open Asset Studio → 3D Earth to resume streaming.');
+    }
+  }
+
+  private syncEnvironmentUi(force = false): void {
+    const st = this.renderer.tilesBackdrop.status;
+    const show = st.state !== 'off' && (st.provider === 'google' || st.attributions.length > 0);
+    this.attributionEl.hidden = !show;
+    if (show) {
+      const key = JSON.stringify(st.attributions) + st.provider;
+      if (force || key !== this.lastAttrKey) {
+        this.lastAttrKey = key;
+        const logos = st.attributions.filter((a) => a.type === 'image');
+        const credits = st.attributions.filter((a) => a.type === 'string').map((a) => a.value).filter(Boolean).join('; ');
+        const logoHtml = logos.length
+          ? logos.map((l) => `<img src="${esc(l.value)}" alt="Google" referrerpolicy="no-referrer" />`).join('')
+          : st.provider === 'google' ? '<strong class="g-text-logo">Google</strong>' : '';
+        this.attributionEl.innerHTML = `${logoHtml}<span>${esc(credits || (st.provider === 'google' ? 'Map data © Google' : '3D Tiles'))}</span>`;
+      }
+    } else this.lastAttrKey = '';
+    this.dialogs.updateEnvironmentStatus();
   }
 
   // ================================= DIAGNOSTICS =================================
@@ -930,6 +1149,19 @@ export class AppController {
       integrity: this.world.validateIntegrity(),
       hud: this.world.hudSummary(),
       render: { ...rs },
+      realism: this.renderer.realismInfo,
+      environment: { config: this.world.environment, status: this.renderer.tilesBackdrop.status },
+      assets: {
+        mode: this.modelTool.mode,
+        selectedId: this.modelTool.selectedId,
+        placingAssetId: this.modelTool.placingAssetId,
+        placed: this.world.customModels.models.size,
+        librarySize: this.renderer.assetLibrary.list().length,
+        cc0Loaded: this.renderer.assetLibrary.cc0Loaded,
+        instancedModels: this.renderer.customModelView.instancedModels,
+        occlusionSupported: this.renderer.occlusionCuller.supported,
+        occlusionEnabled: this.renderer.occlusionCuller.enabled,
+      },
       palette: this.hud.palette,
       drawer: this.panels.tab,
       dialog: this.dialogs.kind,
@@ -947,6 +1179,7 @@ export class AppController {
   /** Hardware/Android Back & Esc share exact semantics; returns true when UI consumed it. */
   handleBack(): boolean {
     if (this.dialogs.back()) { this.hud.invalidate(); return true; }
+    if (this.modelTool.cancel()) return true;
     if (this.disasterAim) { this.disasterAim = null; this.panels.invalidate(); return true; }
     if (this.tools.hasChain) { this.tools.cancel(); return true; }
     if (this.panels.tab !== 'none') { this.panels.closeDrawer(); this.hud.invalidate(); return true; }
@@ -960,6 +1193,10 @@ export class AppController {
   dispose(): void {
     cancelAnimationFrame(this.rafId);
     this.input.dispose();
+    document.removeEventListener('visibilitychange', this.onVisibilityTrim);
+    window.removeEventListener('pagehide', this.onPageHideTrim);
+    this.assetStudio.dispose();
+    this.attributionEl.remove();
     this.renderer.dispose();
     this.hud.root.remove();
     this.panels.inspectorEl.remove();

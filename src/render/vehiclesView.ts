@@ -104,6 +104,7 @@ interface BucketMesh {
 }
 
 export class VehicleRenderer {
+  visualNight: number | null = null;
   readonly group = new THREE.Group();
   private buckets = new Map<Bucket, BucketMesh>();
   private bodyMat = new THREE.MeshStandardMaterial({ roughness: 0.45, metalness: 0.18 });
@@ -148,7 +149,7 @@ export class VehicleRenderer {
     const cp = camera.position;
     const maxVeh = preset.maxVehiclesRendered;
     const maxPed = preset.maxPedestriansRendered;
-    const night = world.weather.night01;
+    const night = this.visualNight ?? world.weather.night01;
     const drawDist2 = (preset.drawDistance * 1.1) ** 2;
 
     // Deterministic cap: sort active road vehicles by distance to camera, tie-break by ID.

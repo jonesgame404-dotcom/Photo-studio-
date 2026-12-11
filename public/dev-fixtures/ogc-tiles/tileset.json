@@ -1,0 +1,73 @@
+{
+  "asset": {
+    "version": "1.1",
+    "gltfUpAxis": "Y",
+    "copyright": "Synthetic local OGC 3D Tiles fixture — KayKit City Builder Bits (CC0 1.0). Not Google data."
+  },
+  "geometricError": 64,
+  "root": {
+    "boundingVolume": {
+      "box": [
+        0,
+        1.65,
+        0,
+        1.2,
+        0,
+        0,
+        0,
+        1.8,
+        0,
+        0,
+        0,
+        1.2
+      ]
+    },
+    "geometricError": 32,
+    "refine": "REPLACE",
+    "transform": [
+      12,
+      0,
+      0,
+      0,
+      0,
+      12,
+      0,
+      0,
+      0,
+      0,
+      12,
+      0,
+      0,
+      0,
+      0,
+      1
+    ],
+    "content": {
+      "uri": "tile-coarse.glb"
+    },
+    "children": [
+      {
+        "boundingVolume": {
+          "box": [
+            0,
+            1.65,
+            0,
+            1.2,
+            0,
+            0,
+            0,
+            1.8,
+            0,
+            0,
+            0,
+            1.2
+          ]
+        },
+        "geometricError": 0,
+        "content": {
+          "uri": "tile-fine.glb"
+        }
+      }
+    ]
+  }
+}

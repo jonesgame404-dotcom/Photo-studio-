@@ -329,6 +329,15 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (webView != null && level >= TRIM_MEMORY_BACKGROUND) {
+            // Release cached 3D model templates / thumbnails under OS memory pressure.
+            webView.evaluateJavascript("window.__cbpAndroidTrimMemory && window.__cbpAndroidTrimMemory(" + level + ")", null);
+        }
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
         applyImmersive();

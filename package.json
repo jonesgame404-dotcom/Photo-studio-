@@ -19,15 +19,18 @@
     "bench": "node scripts/run-suite.mjs perf",
     "android:assets": "npm run build && node scripts/sync-android-assets.mjs",
     "android:apk": "node scripts/build-apk.mjs",
-    "verify": "npm run typecheck && npm run test && npm run build && npm run test:e2e",
+    "verify": "npm run typecheck && npm run test && npm run build && npm run test:e2e && npm run test:assets3d && npm run test:realism",
     "chromium:check": "node scripts/setup-headless-chromium.mjs --check",
     "android:toolchain": "node scripts/fetch-android-toolchain.mjs",
     "verify:apk": "node scripts/build-apk.mjs --skip-web-build --deep && node scripts/verify-apk.mjs dist-apk/city-builder-pro-0.1.3-debug.apk --self-test",
     "verify:all": "npm run verify && npm run verify:apk",
     "apk:serve": "node scripts/serve-apk.mjs",
-    "check:compat": "node scripts/check-web-compat.mjs"
+    "check:compat": "node scripts/check-web-compat.mjs",
+    "test:assets3d": "node tests/e2e/assets3d-smoke.mjs",
+    "test:realism": "node tests/e2e/realism-smoke.mjs"
   },
   "dependencies": {
+    "3d-tiles-renderer": "^0.5.4",
     "three": "^0.180.0"
   },
   "devDependencies": {

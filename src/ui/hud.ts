@@ -29,7 +29,7 @@ import { esc, icon } from './icons';
 import { Minimap } from './minimap';
 import type { CityRenderer } from '../render/cityRenderer';
 
-export type PaletteId = 'none' | ToolGroup | 'overlays';
+export type PaletteId = 'none' | ToolGroup | 'overlays' | 'models';
 
 export interface HudCallbacks {
   world(): GameWorld | null;
@@ -50,6 +50,7 @@ const RAIL: Array<{ id: PaletteId; icon: string; label: string; key?: string }> 
   { id: 'roads', icon: 'roads', label: 'Roads' },
   { id: 'zones', icon: 'zones', label: 'Zoning' },
   { id: 'buildings', icon: 'build', label: 'Build' },
+  { id: 'models', icon: 'areas', label: '3D Assets' },
   { id: 'infra', icon: 'infra', label: 'Networks' },
   { id: 'transit', icon: 'transit', label: 'Transit' },
   { id: 'terrain', icon: 'terrain', label: 'Landscape' },
@@ -189,7 +190,7 @@ export class Hud {
   setPalette(id: PaletteId, forceOpen = false): void {
     if (forceOpen) this.paletteCollapsed = false;
     this.palette = id;
-    if (id === 'none') this.paletteEl.hidden = true;
+    if (id === 'none' || id === 'models') this.paletteEl.hidden = true;
     this.lastPaletteKey = '';
     this.update(true);
   }
@@ -335,8 +336,8 @@ export class Hud {
         ${icon('bell', 18)}${h.alerts ? `<i class="num-badge">${Math.min(99, h.alerts)}</i>` : ''}
       </button>
       <div class="top-spacer"></div>
-      <button class="icon-btn" data-act="undo" ${h.canUndo ? '' : 'disabled title="Nothing to undo"'} title="Undo (Ctrl+Z)" aria-label="Undo">${icon('undo', 18)}</button>
-      <button class="icon-btn" data-act="redo" ${h.canRedo ? '' : 'disabled title="Nothing to redo"'} title="Redo (Ctrl+Y)" aria-label="Redo">${icon('redo', 18)}</button>
+      <button class="icon-btn" data-act="undo" ${h.canUndo || w.customModels.canUndo ? '' : 'disabled title="Nothing to undo"'} title="Undo (Ctrl+Z)" aria-label="Undo">${icon('undo', 18)}</button>
+      <button class="icon-btn" data-act="redo" ${h.canRedo || w.customModels.canRedo ? '' : 'disabled title="Nothing to redo"'} title="Redo (Ctrl+Y)" aria-label="Redo">${icon('redo', 18)}</button>
       <div class="speed-group" role="group" aria-label="Simulation speed">
         <button class="speed-btn ${h.speedIndex === 0 ? 'active' : ''}" data-act="pause" title="Pause (Space)" aria-label="${h.speedIndex === 0 ? 'Paused' : 'Pause'}">${icon(h.speedIndex === 0 ? 'play' : 'pause', 16)}</button>
         ${speeds.map(([idx, label, ic]) => `<button class="speed-btn ${h.speedIndex === idx ? 'active' : ''}" data-act="speed:${idx}" title="Speed ${label} (${idx})">${icon(ic, 14)}<span>${label}</span></button>`).join('')}
@@ -346,6 +347,7 @@ export class Hud {
   }
 
   private updatePalette(w: GameWorld, force: boolean): void {
+    if (this.palette === 'models') { this.paletteEl.hidden = true; return; }
     if (this.palette === 'none' || this.palette === 'inspect') {
       this.paletteEl.hidden = true;
       return;

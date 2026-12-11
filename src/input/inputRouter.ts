@@ -52,7 +52,8 @@ export type InputAction =
   | 'elev-up' | 'elev-down'
   | 'finish-chain'
   | 'help'
-  | 'quick-save' | 'quick-load';
+  | 'quick-save' | 'quick-load'
+  | 'model-copy' | 'model-paste' | 'model-duplicate';
 
 interface TrackedPointer {
   id: number;
@@ -322,6 +323,9 @@ export class InputRouter {
     }
     if (mod && e.code === 'KeyS') { e.preventDefault(); this.cb.onAction('quick-save'); return; }
     if (mod && e.code === 'KeyO') { e.preventDefault(); this.cb.onAction('quick-load'); return; }
+    if (mod && e.code === 'KeyC') { e.preventDefault(); this.cb.onAction('model-copy'); return; }
+    if (mod && e.code === 'KeyV') { e.preventDefault(); this.cb.onAction('model-paste'); return; }
+    if (mod && e.code === 'KeyD') { e.preventDefault(); this.cb.onAction('model-duplicate'); return; }
     if (mod) return;
 
     this.keys.add(e.code);

@@ -149,6 +149,9 @@ interface ActiveTripMeta {
 
 const ISSUE = (code: string, message: string, x?: number, z?: number): ValidationIssue => ({ code, message, x, z });
 
+import { CustomModelStore } from '../../realism/customModels';
+import { cloneEnvironmentConfig, sanitizeEnvironmentConfig, DEFAULT_ENVIRONMENT, type EnvironmentConfig } from '../../tiles/environmentConfig';
+
 export class GameWorld implements MobilityHost, TransitHost {
   readonly config: Required<Omit<NewGameConfig, 'seed' | 'cityName'>> & { seed: number; cityName: string };
   readonly mode: ModeConfig;
@@ -176,6 +179,10 @@ export class GameWorld implements MobilityHost, TransitHost {
   traffic: TrafficSimulator;
   router: MobilityRouter;
   history = new CommandHistory(64);
+  /** Player-placed editable 3D library assets (persisted with the city; never includes Google tiles). */
+  customModels = new CustomModelStore();
+  /** Read-only geographic backdrop configuration (no API keys or tile payloads are ever saved). */
+  environment: EnvironmentConfig = cloneEnvironmentConfig(DEFAULT_ENVIRONMENT);
   events: EventLog = new EventLog(256);
 
   private roadChecker = this.buildings.makeCorridorChecker();
@@ -734,6 +741,11 @@ export class GameWorld implements MobilityHost, TransitHost {
 
   undo(): { ok: boolean; label?: string; error?: string } {
     const rec = this.history.peekUndo();
+    if (this.customModels.canUndo && (!rec || this.customModels.undoMs > (rec.ms ?? -1))) {
+      const label = this.customModels.undo();
+      this.version++;
+      return { ok: true, label: label ?? 'Edit model' };
+    }
     if (!rec) return { ok: false, error: 'Nothing to undo.' };
     if (rec.netCashCents < 0 && !this.economy.canAfford(-rec.netCashCents)) {
       return { ok: false, error: `Undo requires ${fmt(-rec.netCashCents)} cash to reverse the refund.` };
@@ -750,6 +762,11 @@ export class GameWorld implements MobilityHost, TransitHost {
 
   redo(): { ok: boolean; label?: string; error?: string } {
     const rec = this.history.peekRedo();
+    if (this.customModels.canRedo && (!rec || this.customModels.redoMs > (rec.ms ?? -1))) {
+      const label = this.customModels.redo();
+      this.version++;
+      return { ok: true, label: label ?? 'Edit model' };
+    }
     if (!rec) return { ok: false, error: 'Nothing to redo.' };
     if (rec.netCashCents > 0 && !this.economy.canAfford(rec.netCashCents)) {
       return { ok: false, error: `Redo requires ${fmt(rec.netCashCents)} cash.` };
@@ -1600,6 +1617,8 @@ export class GameWorld implements MobilityHost, TransitHost {
       // In-flight road vehicles are re-dispatched from their trip endpoints on load so no vehicle ever teleports mid-save.
       events: this.events.toJSON(),
       goodsStock: this.goodsStock,
+      customModels: this.customModels.serialize(),
+      environment: this.environment,
     };
   }
 
@@ -1644,6 +1663,8 @@ export class GameWorld implements MobilityHost, TransitHost {
     this.shuttlePassengers.clear();
     this.parkedCarsByBuilding.clear();
     this.goodsStock = raw.goodsStock ?? 40;
+    this.customModels.restore(raw.customModels);
+    this.environment = sanitizeEnvironmentConfig(raw.environment);
     this.roadChecker = this.buildings.makeCorridorChecker();
     // Re-bind transit stop queues as waiting passengers in population.
     for (const [stopId, q] of this.transit.stopQueues) {

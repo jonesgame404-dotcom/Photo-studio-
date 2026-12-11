@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { patchStandardMaterial } from '../realism/materialFX';
 import type { Id } from '../sim/core/types';
 import { BUILDING_DEFS, OVERLAY_DEFS, ZONE_DEFS, type BuildingDef, type PresetConfig, type VisualStyle } from '../sim/config/catalog';
 import type { BuildingInstance } from '../sim/buildings/manager';
@@ -117,9 +118,11 @@ export class BuildingRenderer {
     this.craneMesh.castShadow = on;
   }
 
+  visualNight: number | null = null;
+
   update(world: GameWorld, camera: THREE.PerspectiveCamera, preset: PresetConfig): void {
     const bm = world.buildings;
-    const night = world.weather.night01;
+    const night = this.visualNight ?? world.weather.night01;
     this.glassMat.emissiveIntensity = night * 1.25;
 
     const cp = camera.position;
@@ -325,6 +328,23 @@ export class BuildingRenderer {
     a = { key, solid, glass, height, radius, solidMesh, glassMesh, count: 0 };
     this.assets.set(key, a);
     return a;
+  }
+
+  /** Photorealistic PBR: reflective low-roughness glass + seasonal/wetness surface detail. */
+  applyRealismMaterials(on: boolean): void {
+    if (on) {
+      patchStandardMaterial(this.solidMat, { snow: 1, wet: 0.5, macro: 0.5 });
+      patchStandardMaterial(this.farMat, { snow: 1, wet: 0.4, macro: 0.4 });
+      this.solidMat.envMapIntensity = 0.55;
+      this.glassMat.roughness = 0.2;
+      this.glassMat.metalness = 0.22;
+      this.glassMat.envMapIntensity = 0.55;
+    } else {
+      this.solidMat.envMapIntensity = 1;
+      this.glassMat.roughness = 0.35;
+      this.glassMat.metalness = 0.2;
+      this.glassMat.envMapIntensity = 1;
+    }
   }
 
   dispose(): void {

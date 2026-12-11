@@ -14,6 +14,7 @@ declare global {
     };
     __cbpAndroidBack?: () => boolean;
     __cbpAndroidPause?: () => void;
+    __cbpAndroidTrimMemory?: (level: number) => void;
     /** ES5 boot guard installed inline in index.html (works even on very old WebViews). */
     __cbpBootDone?: () => void;
     __cbpBootError?: (title: string, detail: string) => void;
@@ -91,6 +92,8 @@ async function start(): Promise<void> {
     traceBoot('controller-ready');
     window.__cbpAndroidBack = () => { app.handleBack(); return true; };
     window.__cbpAndroidPause = () => { void app.requestBackgroundSave(); };
+    // TRIM_MEMORY_RUNNING_CRITICAL (15) / UI_HIDDEN (20)+ -> aggressive LRU eviction.
+    window.__cbpAndroidTrimMemory = (level) => { app.renderer.trimMemory(level >= 15); };
     document.addEventListener('visibilitychange', () => { if (document.hidden) void app.requestBackgroundSave(); });
     // Render one frame before fading splash so first paint is never black.
     app.hud.update(true);
