@@ -49,6 +49,12 @@ export interface BuildingInstance {
   sewaged: boolean;
   internet: number; // 0..1
   wasteKg: number;
+  /** Local finished-goods inventory in metric tonnes, produced/consumed/shipped by simulation. */
+  goodsTonnes: number;
+  /** Recent monthly-equivalent visitor arrivals used by tourism and commercial economy overlays. */
+  visitors: number;
+  /** Active goods shortage duration in simulation ticks. */
+  goodsShortageTicks: number;
   lastCollectedTick: number;
   eduCoverage: number;
   healthCoverage: number;
@@ -257,7 +263,7 @@ export class BuildingManager {
 
   /** Road corridor blocker passed into RoadGraphBuilder so roads cannot clip buildings. */
   makeCorridorChecker(): CorridorChecker {
-    return (points, width) => {
+    return (points, width, clearanceAbove = 4.5, ignoreBuildingIds) => {
       let minX = Infinity;
       let minZ = Infinity;
       let maxX = -Infinity;
@@ -276,13 +282,15 @@ export class BuildingManager {
       const near = this.queryAabb(minX - half - 32, minZ - half - 32, maxX + half + 32, maxZ + half + 32);
       for (const b of near) {
         const box = getBuildingObb(b);
+        const attachedByPosition = ignoreBuildingIds && points.length > 1 && [points[0], points[points.length - 1]].some((p) => Math.hypot(p.x - b.x, p.z - b.z) <= Math.max(box.hw, box.hd) + 5);
+        if (ignoreBuildingIds?.includes(b.id) || attachedByPosition) continue;
         const bMin = (box.minY ?? b.y) - 0.5;
         const bMax = box.maxY ?? b.y + 6;
-        if (maxY < bMin - 1.5 || minY > bMax + 4.5) continue;
+        if (maxY < bMin - 1.5 || minY > bMax + clearanceAbove) continue;
         for (let i = 0; i < points.length - 1; i++) {
           const a = points[i];
           const c = points[i + 1];
-          if ((a.y > bMax + 4.5 && c.y > bMax + 4.5) || (a.y < bMin - 1.5 && c.y < bMin - 1.5)) continue;
+          if ((a.y > bMax + clearanceAbove && c.y > bMax + clearanceAbove) || (a.y < bMin - 1.5 && c.y < bMin - 1.5)) continue;
           if (obbVsSegment2D(box, a, c, half)) {
             const def = getBuildingDef(b.defId);
             return {
@@ -519,6 +527,9 @@ export class BuildingManager {
       sewaged: false,
       internet: 0,
       wasteKg: 0,
+      goodsTonnes: 0,
+      visitors: 0,
+      goodsShortageTicks: 0,
       lastCollectedTick: tick,
       eduCoverage: 0,
       healthCoverage: 0,
@@ -623,6 +634,86 @@ export class BuildingManager {
       instance: after,
       patch: errors.length ? null : { label: `Rotate ${def.name}`, before: [cloneBuilding(b)], after: [after], removedTrees: [], costCents, refundCents: 0 },
     };
+  }
+
+  previewEdit(
+    id: Id,
+    mode: 'move' | 'duplicate' | 'replace',
+    req: PlacementRequest,
+    t: TerrainState,
+    roads: RoadGraph,
+    alloc: () => Id,
+    tick: number,
+    maxMilestone: number,
+    costMult = 1,
+    buildTimeMult = 1,
+  ): PlacementPreview {
+    const before = this.buildings.get(id);
+    if (!before) return { ok: false, costCents: 0, refundCents: 0, errors: [{ code: 'missing', message: 'Building not found.' }], warnings: [], patch: null, instance: null };
+    if (before.growable && mode !== 'move') return { ok: false, costCents: 0, refundCents: 0, errors: [{ code: 'growable', message: 'Private growables can be relocated, but only city-built assets can be duplicated or replaced.' }], warnings: [], patch: null, instance: null };
+    const oldDef = getBuildingDef(before.defId);
+    const newDef = BUILDING_DEFS[mode === 'replace' ? req.defId : before.defId];
+    if (!newDef) return { ok: false, costCents: 0, refundCents: 0, errors: [{ code: 'unknown_def', message: `Unknown building ${req.defId}` }], warnings: [], patch: null, instance: null };
+    if (mode === 'replace' && before.occupancy > 0 && (!newDef.residents || newDef.category !== oldDef.category)) {
+      return { ok: false, costCents: 0, refundCents: 0, errors: [{ code: 'occupied', message: 'An occupied building can only be replaced by a larger compatible building of the same use.' }], warnings: [], patch: null, instance: null };
+    }
+    // Temporarily hide the source footprint while the normal placement authority
+    // validates the new lot. Clone it so a failed preview never mutates live state.
+    this.buildings.delete(id);
+    this.unindexSpatial(before);
+    this.indexCells(id, getBuildingObb(before), 0);
+    const preview = this.previewPlacement(
+      { ...req, defId: newDef.id, x: req.x, z: req.z, angle: req.angle ?? before.angle, level: before.level },
+      t, roads, mode === 'move' ? () => id : alloc, tick, maxMilestone, costMult, buildTimeMult,
+    );
+    this.buildings.set(id, before);
+    this.indexSpatial(id, getBuildingObb(before));
+    this.indexCells(id, getBuildingObb(before), id);
+    if (!preview.ok || !preview.instance) return preview;
+    const after = cloneBuilding(before);
+    const candidate = preview.instance;
+    after.defId = candidate.defId;
+    after.x = candidate.x; after.y = candidate.y; after.z = candidate.z; after.angle = candidate.angle;
+    after._box = candidate._box;
+    after.accessEdgeId = candidate.accessEdgeId; after.accessS = candidate.accessS;
+    after.accessDir = candidate.accessDir; after.accessSide = candidate.accessSide;
+    const warnings = preview.warnings.slice();
+    let costCents = 0;
+    let refundCents = 0;
+    if (mode === 'move') {
+      costCents = dollarsToCents(Math.max(150, oldDef.cost * 0.12) * costMult);
+      after.progressTicks = Math.min(after.progressTicks, getBuildingDef(after.defId).buildTicks);
+    } else if (mode === 'duplicate') {
+      const fresh = cloneBuilding(candidate);
+      fresh.status = 'constructing'; fresh.progressTicks = 0; fresh.growable = false; fresh.level = before.level;
+      fresh.districtId = before.districtId;
+      preview.instance = fresh;
+      preview.patch = { label: `Duplicate ${oldDef.name}`, before: [], after: [fresh], removedTrees: preview.patch?.removedTrees ?? [], costCents: preview.costCents, refundCents: 0 };
+      return preview;
+    } else {
+      const delta = Math.max(150, newDef.cost - oldDef.cost * 0.55);
+      costCents = dollarsToCents(delta * costMult);
+      if (before.occupancy > newDef.residents) {
+        return { ...preview, ok: false, errors: [...preview.errors, { code: 'capacity', message: `Replacement capacity (${newDef.residents}) is below current occupancy (${before.occupancy}).` }], patch: null };
+      }
+      const oldJobs = oldDef.jobs.reduce((a, b) => a + b, 0);
+      const newJobs = newDef.jobs.reduce((a, b) => a + b, 0);
+      if (before.workers > 0 && (newDef.category !== oldDef.category || newJobs < Math.ceil(oldJobs * 0.5))) {
+        return { ...preview, ok: false, errors: [...preview.errors, { code: 'workers', message: 'Replacement would strand the existing workforce. Demolish and rezone instead.' }], patch: null };
+      }
+      after.growable = newDef.category === 'growable';
+      after.status = 'constructing'; after.progressTicks = 0;
+      after.households = []; after.employees = []; after.occupancy = 0; after.workers = 0;
+      if (before.occupancy || before.workers) warnings.push({ code: 'rehouse', message: 'Existing occupants and staff will re-enter when replacement construction completes.' });
+      after.wasteKg = Math.min(after.wasteKg, Math.max(0, newDef.garbageKgDay * 2));
+      after.goodsTonnes = 0;
+    }
+    const patch: BuildingPatch = {
+      label: `${mode === 'move' ? 'Move' : 'Replace'} ${oldDef.name}`,
+      before: [cloneBuilding(before)], after: [after],
+      removedTrees: preview.patch?.removedTrees ?? [], costCents, refundCents,
+    };
+    return { ok: true, costCents, refundCents, errors: [], warnings, instance: after, patch };
   }
 
   previewDemolish(ids: readonly Id[], tick: number): PlacementPreview {
@@ -819,7 +910,7 @@ export class BuildingManager {
     this.removedIds.clear();
     for (const item of raw?.buildings ?? []) {
       if (!BUILDING_DEFS[item.defId]) continue;
-      const b = cloneBuilding(item);
+      const b = cloneBuilding({ ...item, goodsTonnes: Number.isFinite(item.goodsTonnes) ? Math.max(0, item.goodsTonnes) : 0, visitors: Number.isFinite(item.visitors) ? Math.max(0, item.visitors) : 0, goodsShortageTicks: Number.isFinite(item.goodsShortageTicks) ? Math.max(0, item.goodsShortageTicks) : 0 });
       const box = getBuildingObb(b);
       this.buildings.set(b.id, b);
       this.indexSpatial(b.id, box);

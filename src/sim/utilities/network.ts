@@ -15,6 +15,7 @@ export interface UtilityEnvironment {
   wind01: number; // 0..1
   night01: number; // 0..1
   serviceBudgets: Record<ServiceDepartment, number>;
+  budgetFor?: (b: BuildingInstance, dept: ServiceDepartment) => number;
   mode: ModeConfig;
 }
 
@@ -303,6 +304,13 @@ export class UtilitySystem {
         for (const p of [la.points[0], la.points[la.points.length - 1]]) {
           if (distPointToLine(p.x, p.z, lb) <= 12) { touch = true; break; }
         }
+        // Symmetric T-junction: a short service branch may terminate on the middle of a
+        // long trunk whose own endpoints are far away from the branch.
+        if (!touch) {
+          for (const p of [lb.points[0], lb.points[lb.points.length - 1]]) {
+            if (distPointToLine(p.x, p.z, la) <= 12) { touch = true; break; }
+          }
+        }
         if (touch) uf.union(lineIdx[x], lineIdx[y]);
       }
     }
@@ -336,7 +344,6 @@ export class UtilitySystem {
   }
 
   private solvePower(all: BuildingInstance[], env: UtilityEnvironment): void {
-    const budget = clamp(env.serviceBudgets.power / 100, 0.25, 1.5);
     const roots = new Map<number, { supply: number; demand: number; used: number; fuelCents: number; green: number; cap: number; fossilKw: number; fuelCentsKw: number }>();
     const getRoot = (r: number) => {
       let c = roots.get(r);
@@ -356,6 +363,7 @@ export class UtilitySystem {
       if (def.powerKw <= 0 || !isOperational(b)) continue;
       const root = getRoot(this.powerAdj[i][0].to);
       const eff = clamp(b.condition / 100, 0.25, 1) * (b.status === 'damaged' ? 0.55 : 1);
+      const budget = clamp((env.budgetFor?.(b, 'power') ?? env.serviceBudgets.power) / 100, 0, 1.5);
       let avail = def.powerKw * eff;
       root.cap += def.powerKw;
       if (def.powerSource === 'wind') {
@@ -461,7 +469,6 @@ export class UtilitySystem {
   }
 
   private solveWater(all: BuildingInstance[], env: UtilityEnvironment): void {
-    const budget = clamp(env.serviceBudgets.water / 100, 0.25, 1.5);
     interface WRoot { prod: number; cap: number; demand: number; used: number; storage: number; storageCap: number; sewCap: number; sewLoad: number; sewTreated: number; treatsClean: boolean; }
     const roots = new Map<number, WRoot>();
     const getRoot = (r: number) => {
@@ -485,6 +492,7 @@ export class UtilitySystem {
       const def = getBuildingDef(b.defId);
       if (!isOperational(b)) continue;
       const r = getRoot(this.waterAdj[i][0].to);
+      const budget = clamp((env.budgetFor?.(b, 'water') ?? env.serviceBudgets.water) / 100, 0, 1.5);
       const eff = facilityEfficiency(b, true) * budget;
       if (def.waterM3Day > 0) {
         r.cap += def.waterM3Day;
@@ -646,14 +654,13 @@ export class UtilitySystem {
   }
 
   /** Per-tick waste generation & facility processing (exact kg & cents accrued by caller). */
-  stepWaste(buildings: BuildingManager, budgets: Record<ServiceDepartment, number>, freeUpkeep: boolean): { generatedKg: number; processedKg: number; recyclingCents: number } {
+  stepWaste(buildings: BuildingManager, budgets: Record<ServiceDepartment, number>, freeUpkeep: boolean, budgetFor?: (b: BuildingInstance, dept: ServiceDepartment) => number): { generatedKg: number; processedKg: number; recyclingCents: number } {
     const tickDays = 1 / TICKS_PER_DAY;
     let generated = 0;
     let processed = 0;
     let revenue = 0;
     let storedKg = 0;
     let capKg = 0;
-    const budget = clamp(budgets.waste / 100, 0.25, 1.5);
     const all = Array.from(buildings.buildings.values()).sort((a, b) => a.id - b.id);
     for (const b of all) {
       const def = getBuildingDef(b.defId);
@@ -675,6 +682,7 @@ export class UtilitySystem {
         b.wasteKg = clamp(b.wasteKg, 0, localCap);
       }
       if (def.wasteProcessKgDay > 0 && isOperational(b)) {
+        const budget = clamp((budgetFor?.(b, 'waste') ?? budgets.waste) / 100, 0, 1.5);
         const eff = facilityEfficiency(b, true) * budget;
         const amt = Math.min(b.wasteKg, def.wasteProcessKgDay * eff * tickDays);
         if (amt > 0) {
@@ -696,7 +704,7 @@ export class UtilitySystem {
   }
 
   /** Time-sliced service, telecom & crime coverage (1/5th of buildings per call). */
-  updateServiceCoverageSlice(buildings: BuildingManager, budgets: Record<ServiceDepartment, number>, night01: number, unemployment: number): void {
+  updateServiceCoverageSlice(buildings: BuildingManager, budgets: Record<ServiceDepartment, number>, night01: number, unemployment: number, budgetFor?: (b: BuildingInstance, dept: ServiceDepartment) => number): void {
     const all = Array.from(buildings.buildings.values()).sort((a, b) => a.id - b.id);
     if (all.length === 0) return;
 
@@ -707,7 +715,7 @@ export class UtilitySystem {
       if (!isOperational(b)) continue;
       const def = getBuildingDef(b.defId);
       const dept = def.department;
-      const bud = dept ? clamp(budgets[dept] / 100, 0.25, 1.5) : 1;
+      const bud = dept ? clamp((budgetFor?.(b, dept) ?? budgets[dept]) / 100, 0, 1.5) : 1;
       const eff = facilityEfficiency(b, def.powerKw < -4) * Math.min(1.25, bud);
       if (eff <= 0.05 || def.radius <= 0) continue;
       const r = def.radius * Math.sqrt(Math.min(1.15, eff));

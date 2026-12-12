@@ -275,8 +275,9 @@ export function buildLaneNetwork(g: RoadGraph): LaneNetwork {
           if (!deadEndTurn && !localTurn && !allowedStreetTurn) continue;
         }
         if (turn === 'left' && (inEdge.rules.noLeft || inDef.highwayOnly)) continue;
+        if (turn === 'right' && inEdge.rules.noRight) continue;
         if (n.bannedTurns.some((b) => b.fromEdge === inLane.edgeId && b.toEdge === outLane.edgeId)) continue;
-        if (inDef.highwayOnly && outDef.id !== 'highway' && outDef.id !== 'ramp') continue;
+        if (inDef.highwayOnly && !outDef.highwayOnly && outDef.id !== 'ramp') continue;
         if (!inDef.highwayOnly && inDef.id !== 'ramp' && outDef.highwayOnly && !n.roundabout) {
           // Entering a motorway directly from a local street is only legal when this junction
           // was built via a ramp (i.e. a ramp is also incident here).

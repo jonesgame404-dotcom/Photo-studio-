@@ -8,6 +8,8 @@ import {
   type Vec2,
   type ZonePaintTool,
   type ZoneType,
+  type IndustrySpecialization,
+  type ServiceDepartment,
 } from '../core/types';
 import { clamp, clamp01 } from '../core/math';
 import {
@@ -32,12 +34,18 @@ import {
 } from '../world/terrain';
 import { ROAD_DEFS } from '../config/catalog';
 import type { RoadGraph } from '../roads/graph';
+import { specializationSuitability } from '../world/resources';
 import { BuildingManager, type BuildingInstance, type BuildingPatch } from '../buildings/manager';
 
 export interface District {
   id: Id;
   name: string;
   color: string;
+  /** Local tax overrides; initialized from city defaults and persisted per district. */
+  taxRates: { res: number; com: number; ind: number; off: number };
+  /** Local service budget multipliers (50..150); 0 suspends discretionary local service. */
+  serviceBudgets: Partial<Record<ServiceDepartment, number>>;
+  specialization: IndustrySpecialization;
   policies: {
     recycling: boolean;
     bikeFriendly: boolean;
@@ -49,6 +57,19 @@ export interface District {
     highriseBan: boolean;
   };
 }
+
+export interface DistrictPatch {
+  label: string;
+  id: Id;
+  before: District | null;
+  after: District | null;
+}
+
+export function cloneDistrict(d: District): District {
+  return { ...d, policies: { ...d.policies }, taxRates: { ...d.taxRates }, serviceBudgets: { ...(d.serviceBudgets ?? {}) } };
+}
+
+export const DEFAULT_DISTRICT_TAXES = { res: 10, com: 10, ind: 10, off: 10 } as const;
 
 export function defaultDistrictPolicies(): District['policies'] {
   return {
@@ -198,36 +219,61 @@ export class ZoneSystem {
     this.landValue.fill(28);
   }
 
-  createDistrict(id: Id, name?: string): District {
+  makeDistrict(id: Id, name?: string): District {
     const idx = this.districts.size;
-    const d: District = {
+    return {
       id,
       name: name ?? `District ${idx + 1}`,
       color: DISTRICT_PALETTE[idx % DISTRICT_PALETTE.length],
       policies: defaultDistrictPolicies(),
+      taxRates: { ...DEFAULT_DISTRICT_TAXES },
+      serviceBudgets: {},
+      specialization: 'none',
     };
+  }
+
+  createDistrict(id: Id, name?: string): District {
+    const d = this.makeDistrict(id, name);
     this.districts.set(id, d);
     this.version++;
     return d;
   }
 
-  deleteDistrict(id: Id): ZonePatch | null {
+  previewDistrictUpdate(id: Id, change: Partial<Omit<District, 'id'>>, label = 'Update district'): DistrictPatch | null {
+    const before = this.districts.get(id);
+    if (!before) return null;
+    const after: District = {
+      ...cloneDistrict(before),
+      ...change,
+      policies: { ...before.policies, ...(change.policies ?? {}) },
+      taxRates: { ...before.taxRates, ...(change.taxRates ?? {}) },
+      serviceBudgets: { ...before.serviceBudgets, ...(change.serviceBudgets ?? {}) },
+    };
+    if (JSON.stringify(before) === JSON.stringify(after)) return null;
+    return { label, id, before: cloneDistrict(before), after };
+  }
+
+  applyDistrictPatch(p: DistrictPatch, forward: boolean): void {
+    const rec = forward ? p.after : p.before;
+    if (rec) this.districts.set(p.id, cloneDistrict(rec));
+    else this.districts.delete(p.id);
+    this.version++;
+    this.markAllDirty();
+  }
+
+  previewDeleteDistrict(id: Id): { zone: ZonePatch; district: DistrictPatch } | null {
     const d = this.districts.get(id);
     if (!d) return null;
-    this.districts.delete(id);
     const indices: number[] = [];
     const before: number[] = [];
     const after: number[] = [];
     for (let i = 0; i < this.districtOf.length; i++) {
-      if (this.districtOf[i] === id) {
-        indices.push(i);
-        before.push(id);
-        after.push(0);
-        this.districtOf[i] = 0;
-      }
+      if (this.districtOf[i] === id) { indices.push(i); before.push(id); after.push(0); }
     }
-    this.version++;
-    return { label: `Delete ${d.name}`, kind: 'district', indices, before, after, costCents: 0 };
+    return {
+      zone: { label: `Clear ${d.name} boundaries`, kind: 'district', indices, before, after, costCents: 0 },
+      district: { label: `Delete ${d.name}`, id, before: cloneDistrict(d), after: null },
+    };
   }
 
   previewBrush(input: ZoneBrushInput, t: TerrainState, buildings: BuildingManager, maxMilestone: number, sandbox = false): ZonePreview {
@@ -575,7 +621,17 @@ export class ZoneSystem {
       if (isResidentialZone(zType) && pol > 48 && rng.chance(0.8)) continue;
       const desiredLevel = dist?.policies.highriseBan ? 1 : lv > 66 && maxMilestone >= 5 ? 3 : lv > 44 && maxMilestone >= 2 ? 2 : 1;
       const defs = growableDefsFor(zType);
-      const fitting = defs.filter((d) => d.growLevel <= desiredLevel && (desiredLevel === 1 ? d.growLevel === 1 : true) && d.milestone <= maxMilestone);
+      const spec = dist?.specialization ?? 'none';
+      const fitting = defs.filter((d) => {
+        if (!(d.growLevel <= desiredLevel && (desiredLevel === 1 ? d.growLevel === 1 : true) && d.milestone <= maxMilestone)) return false;
+        if (zType === ZONE.INDUSTRIAL) {
+          if (spec === 'none') return !d.specialization;
+          if (spec === 'tourism') return false;
+          return d.specialization === spec;
+        }
+        if (zType === ZONE.SPECIAL && spec !== 'none') return d.specialization === spec;
+        return true;
+      });
       if (fitting.length === 0) continue;
       // Prefer larger fitting footprint that stays on zoned cells.
       const ordered = fitting.slice().sort((a, b) => b.growLevel - a.growLevel || b.width * b.depth - a.width * a.depth);
@@ -584,6 +640,7 @@ export class ZoneSystem {
         const bx = px + nx * setback;
         const bz = pz + nz * setback;
         if (!this.lotMostlyZoned(bx, bz, def, Math.atan2(-nx, -nz), zType)) continue;
+        if (def.specialization && def.specialization !== 'tourism' && specializationSuitability(t, bx, bz, def.specialization) < 0.34) continue;
         const prev = buildings.previewPlacement(
           { defId: def.id, x: bx, z: bz, angle: Math.atan2(-nx, -nz), snapToRoad: true, growable: true, level: def.growLevel },
           t,
@@ -697,7 +754,7 @@ export class ZoneSystem {
     if (raw?.noise) f32(raw.noise, this.noise);
     this.districts.clear();
     for (const d of raw?.districts ?? []) {
-      this.districts.set(d.id, { ...d, policies: { ...defaultDistrictPolicies(), ...(d.policies ?? {}) } });
+      this.districts.set(d.id, { ...d, policies: { ...defaultDistrictPolicies(), ...(d.policies ?? {}) }, taxRates: { ...DEFAULT_DISTRICT_TAXES, ...(d.taxRates ?? {}) }, serviceBudgets: { ...(d.serviceBudgets ?? {}) }, specialization: d.specialization ?? 'none' });
     }
     if (raw?.demand) this.demand = { ...this.demand, ...raw.demand };
     this.fieldCursor = raw?.fieldCursor ?? 0;

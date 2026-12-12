@@ -421,7 +421,7 @@ async function main() {
     return { defId: target.defId, repairChargeCents: beforeRepair.bal - afterRepair.bal, upgraded };
   });
 
-  await step('all 17 data overlays + underground / zone / chunk toggles render with zero unbound buttons', async () => {
+  await step('all 24 data overlays + underground / zone / chunk toggles render with zero unbound buttons', async () => {
     await page.keyboard.press('Escape'); // clear selection
     await page.click('[data-act="pal:overlays"]');
     await page.waitForTimeout(250);

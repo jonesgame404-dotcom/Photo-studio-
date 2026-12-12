@@ -171,3 +171,44 @@ describe('power, water, sewage & waste networks', () => {
     expect(rec.wasteKg).toBeLessThan(10000);
   });
 });
+
+describe('water topology T-junctions', () => {
+  it('connects a short service branch terminating mid-trunk (symmetric endpoint check)', () => {
+    const { t, roads, buildings, alloc } = base();
+    const infra = new InfraManager();
+    const util = new UtilitySystem();
+    const put = (defId: string, x: number, z: number) => {
+      const p = buildings.previewPlacement({ defId, x, z }, t, roads, alloc, 0, 6, 1, 1);
+      expect(p.errors).toEqual([]);
+      buildings.applyPatch(t, p.patch!, true);
+      const b = buildings.buildings.get(p.instance!.id)!;
+      b.status = 'active';
+      return b;
+    };
+    put('wind_turbine', -45, 60);
+    const pump = put('water_pump', -85, 66); // >150m local water radius from the school
+    const school = put('elementary_school', 74, -18);
+
+    // Geometry derived from actual road-snapped positions: trunk passes near the pump,
+    // 78m north of the school; branch will run from the school to mid-trunk.
+    const trunk = infra.previewBuild('water_pipe', [{ x: school.x - 160, z: 60 }, { x: school.x + 160, z: 60 }], 0, t, alloc, 0, 6, 1);
+    expect(trunk.errors).toEqual([]);
+    infra.applyPatch(trunk.patch!, true);
+    util.solveNetworks(buildings, infra, env());
+    const roots = (util as unknown as { _pipeRoots: Map<number, number>; waterComponentWithPipes(b: unknown): number });
+    const pumpRoot = roots.waterComponentWithPipes(pump);
+    expect(pumpRoot).toBeGreaterThanOrEqual(0);
+    expect(roots._pipeRoots.get(trunk.line!.id)).toBe(pumpRoot);
+    expect(roots.waterComponentWithPipes(school)).toBe(-1); // beyond pump radius & trunk corridor
+
+    // Branch endpoint lands mid-trunk; both trunk endpoints are 160m from the branch,
+    // so the legacy la-endpoints-only check cannot see this T-junction.
+    const branch = infra.previewBuild('water_pipe', [{ x: school.x, z: school.z }, { x: school.x, z: 60 }], 0, t, alloc, 0, 6, 1);
+    expect(branch.errors).toEqual([]);
+    infra.applyPatch(branch.patch!, true);
+    util.invalidate();
+    util.solveNetworks(buildings, infra, env());
+    expect(roots._pipeRoots.get(branch.line!.id)).toBe(pumpRoot);
+    expect(roots.waterComponentWithPipes(school)).toBe(pumpRoot);
+  });
+});

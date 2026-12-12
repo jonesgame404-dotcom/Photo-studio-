@@ -5,6 +5,7 @@ import {
   INITIAL_UNLOCK_RADIUS,
   MAP_CHUNKS,
   MAP_CELLS,
+  type BrushFalloff,
   MAP_SIZE,
   WATER_LEVEL,
   type Id,
@@ -84,7 +85,8 @@ export interface TerrainBrushOptions {
   z: number;
   radius: number;
   strength: number; // 0..1 UI slider
-  targetHeight?: number; // level tool
+  targetHeight?: number; // level/flatten target ground height; lake target water surface
+  falloff?: BrushFalloff;
   endX?: number; // river / line stroke
   endZ?: number;
 }
@@ -519,9 +521,12 @@ function collectBrushCells(t: TerrainState, o: TerrainBrushOptions): Array<{ i: 
         weight = 1 - smoothstep(r * 0.55, r, d);
       } else {
         const d = Math.hypot(x - o.x, z - o.z);
-        weight = o.tool === 'level' || o.tool.startsWith('paint_') || o.tool === 'beach'
-          ? (d <= r ? 1 : 0)
-          : 1 - smoothstep(r * 0.2, r, d);
+        const u = clamp01(d / r);
+        const falloff = o.falloff ?? (o.tool === 'level' || o.tool.startsWith('paint_') || o.tool === 'beach' ? 'constant' : 'smooth');
+        if (o.tool === 'flatten' && !o.falloff) weight = u <= 0.72 ? 1 : 1 - smoothstep(0.72, 1, u);
+        else if (falloff === 'constant') weight = d <= r ? 1 : 0;
+        else if (falloff === 'linear') weight = 1 - u;
+        else weight = 1 - smoothstep(r > 0 ? 0.16 : 0, 1, u);
       }
       if (weight > 0.02) cells.push({ i: cellIndex(cx, cz), cx, cz, weight });
     }
@@ -542,7 +547,7 @@ export function previewTerrainBrush(
     return { ok: false, costCents: 0, volumeM3: 0, cellCount: 0, errors: [{ code: 'out_of_bounds', message: 'Brush is outside the map', x: o.x, z: o.z }], warnings, patch: null };
   }
 
-  const modifiesGround = !o.tool.startsWith('paint_');
+  const modifiesGround = o.tool !== 'trees' && o.tool !== 'forest' && o.tool !== 'rocks' && o.tool !== 'clear_veg' && !o.tool.startsWith('paint_');
   const blocked: number[] = [];
   let locked = 0;
   const indices: number[] = [];
@@ -597,6 +602,10 @@ export function previewTerrainBrush(
       case 'level':
         h1 = h0 + (levelH - h0) * clamp01(0.85 * strength * c.weight);
         break;
+      case 'flatten':
+        // A true buildable plateau: full target height in the core, feathered perimeter.
+        h1 = h0 + (levelH - h0) * c.weight;
+        break;
       case 'smooth': {
         let sum = 0;
         let n = 0;
@@ -614,11 +623,38 @@ export function previewTerrainBrush(
         h1 = h0 + (avg - h0) * clamp01(0.75 * strength * c.weight);
         break;
       }
+      case 'soften': {
+        let sum = 0;
+        let wsum = 0;
+        for (let dz = -4; dz <= 4; dz++) {
+          for (let dx = -4; dx <= 4; dx++) {
+            const nx = c.cx + dx;
+            const nz = c.cz + dz;
+            if (!inCellBounds(nx, nz)) continue;
+            const w = Math.exp(-(dx * dx + dz * dz) / 10);
+            sum += t.height[cellIndex(nx, nz)] * w;
+            wsum += w;
+          }
+        }
+        const avg = sum / Math.max(1e-6, wsum);
+        h1 = h0 + (avg - h0) * clamp01(0.95 * strength * c.weight);
+        break;
+      }
       case 'water': {
         const targetSurf = Math.max(h0 + 1.2, t.seaLevel + 0.8);
         w1 = Math.max(w0, targetSurf);
         h1 = Math.min(h0, targetSurf - 0.8 * c.weight);
         waterAddedCells++;
+        break;
+      }
+      case 'lake': {
+        const targetSurf = Math.max(t.seaLevel + 0.4, o.targetHeight ?? levelH + 0.8);
+        const bed = targetSurf - (1.4 + 4.2 * strength * c.weight);
+        h1 = Math.min(h0, h0 + (bed - h0) * clamp01(c.weight * 1.35));
+        if (targetSurf > h1 + 0.15) {
+          w1 = Math.max(w0, targetSurf);
+          waterAddedCells++;
+        }
         break;
       }
       case 'river': {
@@ -688,7 +724,7 @@ export function previewTerrainBrush(
   const removedRocks: RockInstance[] = [];
   const addedRocks: RockInstance[] = [];
 
-  if (modifiesGround && (o.tool === 'water' || o.tool === 'river' || o.tool === 'raise' || o.tool === 'level' || o.tool === 'beach')) {
+  if (modifiesGround && (o.tool === 'water' || o.tool === 'lake' || o.tool === 'river' || o.tool === 'raise' || o.tool === 'lower' || o.tool === 'level' || o.tool === 'flatten' || o.tool === 'beach')) {
     const changedSet = new Set(indices);
     for (const tr of t.trees) {
       const i = cellIndex(worldToCellX(tr.x), worldToCellZ(tr.z));
@@ -722,6 +758,7 @@ export function previewTerrainBrush(
         const z = wz + rng.range(-1.6, 1.6);
         const y = sampleHeight(t, x, z);
         const kind: 0 | 1 | 2 = y > 15 ? 1 : rng.chance(0.2) ? 2 : 0;
+        if (t.trees.some((tr) => !removedTreeIds.includes(tr.id) && Math.hypot(tr.x - x, tr.z - z) < 2.4) || addedTrees.some((tr) => Math.hypot(tr.x - x, tr.z - z) < 2.4)) continue;
         addedTrees.push({ id: nextId(), x, y, z, kind, scale: rng.range(0.85, 1.3), rot: rng.range(0, Math.PI * 2), chunk: chunkAtWorld(x, z), fallen: 0 });
         chunkSet.add(chunkAtWorld(x, z));
       }
@@ -763,10 +800,11 @@ export function previewTerrainBrush(
   if (o.tool === 'rocks') costDollars += addedRocks.length * 25;
   if (o.tool === 'clear_veg') costDollars += (removedTreeIds.length * 2 + removedRockIds.length * 8);
   if (o.tool.startsWith('paint_') || o.tool === 'beach') costDollars += indices.length * CELL_SIZE * CELL_SIZE * 0.15;
-  if (o.tool === 'smooth') costDollars += volume * 0.02 + indices.length * 1.5;
+  if (o.tool === 'smooth' || o.tool === 'soften') costDollars += volume * (o.tool === 'soften' ? 0.012 : 0.02) + indices.length * (o.tool === 'soften' ? 1 : 1.5);
+  if (o.tool === 'flatten') costDollars += volume * 0.03 + indices.length * 2;
 
   // Flood warning: lowering land near existing water increases inundation risk.
-  if (o.tool === 'lower' || o.tool === 'level') {
+  if (o.tool === 'lower' || o.tool === 'level' || o.tool === 'flatten' || o.tool === 'lake') {
     let newlyWet = 0;
     for (let k = 0; k < indices.length; k++) {
       const i = indices[k];

@@ -1,4 +1,4 @@
-import { clamp, polylineLengths } from '../core/math';
+import { clamp, polylineLengths, resampleVertical } from '../core/math';
 import { sampleHeight, type TerrainState } from '../world/terrain';
 
 export function sampleHeightSafe(t: TerrainState, x: number, z: number): number {
@@ -6,4 +6,4 @@ export function sampleHeightSafe(t: TerrainState, x: number, z: number): number 
   return Number.isFinite(h) ? h : 0;
 }
 
-export { clamp, polylineLengths };
+export { clamp, polylineLengths, resampleVertical };

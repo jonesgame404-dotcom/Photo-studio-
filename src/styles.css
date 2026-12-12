@@ -705,3 +705,18 @@ kbd { display: inline-block; padding: 1px 5px; border-radius: 4px; background: r
   .mi-lbl { display: none; }
   #tiles-attributions { max-width: 60vw; font-size: 9px; }
 }
+
+/* A→B Connection Studio review + engineering metrics */
+.connection-review { display: grid; gap: 8px; margin-bottom: 8px; }
+.connection-review strong { font-size: 12px; color: #fff; }
+.connection-review p { margin: 0; font-size: 11px; color: #fbd38d; }
+.stat-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
+.stat-grid > span { display: grid; gap: 1px; padding: 5px 6px; border-radius: 7px; background: rgba(255,255,255,0.045); font-size: 9.5px; color: var(--muted); }
+.stat-grid > span b { font-size: 11.5px; color: #eaf4ff; font-variant-numeric: tabular-nums; }
+.connect-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+.wide-seg { display: flex; justify-content: stretch; margin-bottom: 8px; }
+.wide-seg button { flex: 1 1 0; }
+@media (max-width: 760px) {
+  .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .connect-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

@@ -100,7 +100,13 @@ describe('GameWorld end-to-end orchestration', () => {
     put('elementary_school', -62, -18);
 
     // Power & pipe corridors extend utility reach across blocks.
-    const pl = w.buildInfra('power_line', [{ x: -45, z: 45 }, { x: 30, z: -27 }]);
+    // A straight diagonal clips the road-snapped water pump: 3D clearance must reject it,
+    // while the A→B connector finds an authoritative obstacle-free service route.
+    const blocked = w.previewInfra('power_line', [{ x: -45, z: 45 }, { x: 30, z: -27 }]);
+    expect(blocked.ok).toBe(false);
+    expect(blocked.errors[0]?.code).toBe('building_in_corridor');
+    const pl = w.commitConnection({ kind: 'power_line', start: { x: -45, z: 45 }, end: { x: 30, z: -27 }, style: 'shortest' });
+    expect(pl.errors).toEqual([]);
     expect(pl.committed).toBe(true);
     const wp = w.buildInfra('water_pipe', [{ x: -30, z: -16 }, { x: 30, z: 25 }]);
     expect(wp.committed).toBe(true);

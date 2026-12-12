@@ -10,6 +10,7 @@ import type {
   RoadClassId,
   RoadToolMode,
   TerrainToolId,
+  BrushFalloff,
   TransitMode,
   Vec2,
   ZonePaintTool,
@@ -19,6 +20,7 @@ import { CHUNK_SIZE, ZONE } from '../sim/core/types';
 import { DEFAULT_SNAP_FLAGS, type RoadToolInput } from '../sim/roads/planner';
 import { chunkAtWorld } from '../sim/world/terrain';
 import type { BundlePreview, GameWorld } from '../sim/world/world';
+import type { ConnectionInput, ConnectionKind, ConnectionRouteStyle } from '../sim/world/connectionPlanner';
 import type { BrushCursor, GhostState } from '../render/previewView';
 import type { CityRenderer } from '../render/cityRenderer';
 import { INFRA_DEFS } from '../sim/utilities/infra';
@@ -26,6 +28,7 @@ import { clamp } from '../sim/core/math';
 
 export type ToolGroup =
   | 'inspect'
+  | 'connect'
   | 'roads'
   | 'zones'
   | 'buildings'
@@ -37,12 +40,14 @@ export type ToolGroup =
 
 export type ToolKind =
   | 'inspect'
+  | 'connection'
   | 'road'
   | 'road_demolish'
   | 'zone'
   | 'dezone'
   | 'district_paint'
   | 'building'
+  | 'building_move'
   | 'infra'
   | 'terrain'
   | 'transit_line'
@@ -53,6 +58,11 @@ export interface ToolState {
   kind: ToolKind;
   group: ToolGroup;
   label: string;
+  // Shared A→B connection tool
+  connectionKind: ConnectionKind;
+  connectionStyle: ConnectionRouteStyle;
+  connectionAvoidWater: boolean;
+  maxGradePct: number;
   // Roads
   roadMode: RoadToolMode;
   roadClass: RoadClassId;
@@ -78,6 +88,9 @@ export interface ToolState {
   terrainTool: TerrainToolId;
   terrainRadius: number;
   terrainStrength: number;
+  terrainFalloff: BrushFalloff;
+  terrainUseTarget: boolean;
+  terrainTargetHeight: number;
   // Transit
   transitMode: TransitMode;
   transitLoop: boolean;
@@ -105,6 +118,10 @@ function defaultTool(): ToolState {
     kind: 'inspect',
     group: 'inspect',
     label: 'Inspect',
+    connectionKind: 'road',
+    connectionStyle: 'shortest',
+    connectionAvoidWater: false,
+    maxGradePct: 12,
     roadMode: 'straight',
     roadClass: 'two_lane',
     elevation: 0,
@@ -125,6 +142,9 @@ function defaultTool(): ToolState {
     terrainTool: 'raise',
     terrainRadius: 20,
     terrainStrength: 0.5,
+    terrainFalloff: 'smooth',
+    terrainUseTarget: false,
+    terrainTargetHeight: 12,
     transitMode: 'bus',
     transitLoop: true,
   };
@@ -143,6 +163,7 @@ export class ToolController {
   ghost: GhostState = { kind: 'none', valid: false };
   brush: BrushCursor | null = null;
   preview: BundlePreview | null = null;
+  pendingConnection: { input: ConnectionInput; preview: BundlePreview } | null = null;
   /** Live instruction shown in the tool bar (includes validation error or cost). */
   statusLine = '';
 
@@ -157,11 +178,16 @@ export class ToolController {
   private transitStops: Id[] = [];
   private lastPreviewKey = '';
   private targetHeight: number | undefined;
+  private connectionStart: Vec2 | null = null;
+  private lastConnectionPreviewKey = '';
+  private editSourceId: Id | null = null;
+  private editMode: 'move' | 'duplicate' = 'move';
+  private movePending = false;
 
   constructor(private hooks: ToolHooks) {}
 
   get hasChain(): boolean {
-    return !!(this.chainStart || this.infraPoints.length > 0 || this.transitStops.length > 0 || this.dragStart);
+    return !!(this.movePending || this.pendingConnection || this.connectionStart || this.chainStart || this.infraPoints.length > 0 || this.transitStops.length > 0 || this.dragStart);
   }
 
   get dragIntent(): 'tool' | 'pan' {
@@ -194,10 +220,19 @@ export class ToolController {
     this.dragCurrent = null;
     this.freeform = [];
     this.targetHeight = undefined;
+    this.connectionStart = null;
+    this.pendingConnection = null;
+    this.editSourceId = null;
+    this.movePending = false;
+    this.lastConnectionPreviewKey = '';
     this.lastPreviewKey = '';
-    if (this.state.kind === 'road' || this.state.kind === 'infra' || this.state.kind === 'building') {
+    if (this.state.kind === 'road' || this.state.kind === 'connection' || this.state.kind === 'infra' || this.state.kind === 'building' || this.state.kind === 'building_move') {
       this.ghost = { kind: 'none', valid: false };
       this.preview = null;
+    }
+    if (this.state.kind === 'building_move') {
+      // Move/Duplicate is a one-shot edit session, not a persistent build brush.
+      this.state = { ...this.state, kind: 'inspect', group: 'inspect', label: 'Inspect' };
     }
     this.brush = null;
     if (had && !silent) this.hooks.onFeedback({ ok: true, message: 'In-progress placement cancelled — nothing was built.' });
@@ -229,12 +264,41 @@ export class ToolController {
   clearHover(): void {
     if (this.hasChain) return;
     this.hoverPoint = null;
-    if (this.state.kind === 'building' || this.state.kind === 'infra' || (this.state.kind === 'road' && !this.chainStart)) {
+    if (this.state.kind === 'building' || this.state.kind === 'building_move' || this.state.kind === 'infra' || this.state.kind === 'connection' || (this.state.kind === 'road' && !this.chainStart)) {
       this.ghost = { kind: 'none', valid: false };
       this.preview = null;
     }
     if (this.state.kind !== 'zone' && this.state.kind !== 'terrain' && this.state.kind !== 'dezone') this.brush = null;
     this.hooks.onChanged();
+  }
+
+  startBuildingEdit(id: Id, mode: 'move' | 'duplicate' = 'move'): void {
+    const b = this.hooks.world().buildings.buildings.get(id);
+    if (!b) return;
+    this.cancel();
+    this.editSourceId = id;
+    this.editMode = mode;
+    this.state.kind = 'building_move';
+    this.state.group = 'buildings';
+    this.state.buildingDefId = b.defId;
+    this.state.buildingAngle = b.angle;
+    this.state.label = `${mode === 'move' ? 'Move' : 'Duplicate'} ${BUILDING_DEFS[b.defId]?.name ?? 'building'}`;
+    this.updateHoverPreview();
+    this.hooks.onChanged();
+  }
+
+  get editingBuildingId(): Id | null { return this.editSourceId; }
+  get buildingEditPending(): boolean { return this.state.kind === 'building_move' && this.movePending; }
+
+  confirmMove(): boolean {
+    if (this.state.kind !== 'building_move' || !this.editSourceId || !this.hoverPoint) return false;
+    const p = this.hoverPoint;
+    const res = this.hooks.world().commitBuildingEdit(this.editSourceId, this.editMode, { x: p.x, z: p.z, angle: this.state.buildingAngle, snapToRoad: this.state.snapBuildingToRoad });
+    this.report(res, res.committed ? (this.editMode === 'move' ? 'Building relocated (ID and links preserved)' : 'Building duplicated') : `${this.editMode} blocked`);
+    if (res.committed) this.cancel(true);
+    else this.movePending = true;
+    this.hooks.onChanged();
+    return res.committed;
   }
 
   tap(lx: number, ly: number, shiftKey: boolean): void {
@@ -246,8 +310,29 @@ export class ToolController {
     const s = this.state;
 
     switch (s.kind) {
+      case 'connection': {
+        if (this.pendingConnection) {
+          this.hooks.onFeedback({ ok: true, message: 'Review the A→B preview, then Confirm or Cancel.' });
+          return;
+        }
+        if (!this.connectionStart) {
+          this.connectionStart = p;
+          this.lastConnectionPreviewKey = '';
+          this.hooks.onFeedback({ ok: true, message: 'Point A set. Aim and tap point B (or drag A→B) to solve a valid route.' });
+          this.updateHoverPreview();
+          this.hooks.onChanged();
+        } else if (Math.hypot(p.x - this.connectionStart.x, p.z - this.connectionStart.z) >= 6) {
+          this.prepareConnection(this.connectionStart, p);
+        }
+        return;
+      }
       case 'inspect':
         return; // handled by AppController selection
+      case 'building_move': {
+        if (this.movePending) return;
+        if (!this.movePending) { this.movePending = true; this.updateHoverPreview(); this.hooks.onChanged(); }
+        return;
+      }
       case 'building': {
         const req = { defId: s.buildingDefId, x: p.x, z: p.z, angle: s.buildingAngle, snapToRoad: s.snapBuildingToRoad };
         const res = w.placeBuilding(req);
@@ -256,13 +341,13 @@ export class ToolController {
         return;
       }
       case 'road': {
-        if (s.roadMode === 'upgrade' || s.roadMode === 'elevation') {
+        if (s.roadMode === 'upgrade' || s.roadMode === 'replace' || s.roadMode === 'elevation') {
           const near = nearestEdge(w, p);
           if (!near) { this.hooks.onFeedback({ ok: false, message: 'Tap a road segment to modify it.' }); return; }
-          if (s.roadMode === 'upgrade') {
-            const input: RoadToolInput = { mode: 'upgrade', roadClass: s.roadClass, elevation: w.roads.edges.get(near)!.elevation, targetEdgeIds: [near], targetClass: s.roadClass };
+          if (s.roadMode === 'upgrade' || s.roadMode === 'replace') {
+            const input: RoadToolInput = { mode: s.roadMode, roadClass: s.roadClass, elevation: w.roads.edges.get(near)!.elevation, targetEdgeIds: [near], targetClass: s.roadClass };
             const res = w.commitRoad(input);
-            this.report(res, res.committed ? `Upgraded to ${ROAD_DEFS[s.roadClass].name}` : 'Upgrade blocked');
+            this.report(res, res.committed ? `${s.roadMode === 'replace' ? 'Replaced' : 'Upgraded'} with ${ROAD_DEFS[s.roadClass].name}` : `${s.roadMode} blocked`);
           } else {
             const res = w.changeRoadElevation([near], s.elevation);
             this.hooks.onFeedback({
@@ -408,6 +493,8 @@ export class ToolController {
   }
 
   doubleTap(lx: number, ly: number): void {
+    if (this.movePending) { this.confirmMove(); return; }
+    if (this.pendingConnection) { this.confirmConnection(); return; }
     if (this.infraPoints.length >= 2 || this.transitStops.length >= 2 || (this.state.roadMode === 'roundabout' && this.chainStart && this.chainPoints.length >= 1)) {
       void lx; void ly;
       this.finishChain();
@@ -415,6 +502,7 @@ export class ToolController {
   }
 
   secondaryTap(): void {
+    if (this.pendingConnection) { this.cancel(); return; }
     if (this.infraPoints.length >= 2 || this.transitStops.length >= 2 || (this.state.roadMode === 'roundabout' && this.chainPoints.length >= 1)) this.finishChain();
     else this.cancel();
   }
@@ -425,7 +513,8 @@ export class ToolController {
     this.dragStart = g;
     this.dragCurrent = g;
     this.freeform = [{ x: g.x, z: g.z }];
-    if (this.state.kind === 'terrain' && this.state.terrainTool === 'level') this.targetHeight = g.y;
+    if (this.state.kind === 'terrain' && !this.state.terrainUseTarget && (this.state.terrainTool === 'level' || this.state.terrainTool === 'flatten')) this.targetHeight = g.y;
+    if (this.state.kind === 'connection') this.lastConnectionPreviewKey = '';
     void shiftKey;
     this.updateStrokePreview();
   }
@@ -453,6 +542,15 @@ export class ToolController {
     this.dragCurrent = null;
     this.brush = null;
 
+    if (s.kind === 'building_move') {
+      if (dist >= 6) { this.movePending = true; this.hoverPoint = end; this.updateHoverPreview(); this.hooks.onChanged(); }
+      return;
+    }
+    if (s.kind === 'connection') {
+      if (dist >= 8) this.prepareConnection({ x: start.x, z: start.z }, { x: end.x, z: end.z });
+      else this.updateHoverPreview();
+      return;
+    }
     if (s.kind === 'road' && s.roadMode === 'freeform') {
       const pts = this.freeform.slice();
       if (pts.length < 2 || Math.hypot(end.x - pts[pts.length - 1].x, end.z - pts[pts.length - 1].z) > 2) pts.push({ x: end.x, z: end.z });
@@ -503,6 +601,8 @@ export class ToolController {
   }
 
   finishChain(): void {
+    if (this.movePending) { this.confirmMove(); return; }
+    if (this.pendingConnection) { this.confirmConnection(); return; }
     if (this.state.kind === 'infra' && this.infraPoints.length >= 2) { this.commitInfra(); return; }
     if (this.state.kind === 'transit_line') { this.commitTransit(); return; }
     if (this.state.kind === 'road' && this.state.roadMode === 'roundabout' && this.chainStart) {
@@ -570,6 +670,7 @@ export class ToolController {
       snap: s.snap,
       parallelCount: s.parallelCount,
       parallelGap: s.parallelGap,
+      maxGradePct: s.maxGradePct,
     };
   }
 
@@ -596,7 +697,8 @@ export class ToolController {
       x: a.x, z: a.z,
       radius: s.terrainRadius,
       strength: s.terrainStrength,
-      targetHeight: this.targetHeight ?? (s.terrainTool === 'level' ? a.y : undefined),
+      targetHeight: this.targetHeight ?? (s.terrainUseTarget ? s.terrainTargetHeight : (s.terrainTool === 'level' || s.terrainTool === 'flatten') ? a.y : undefined),
+      falloff: s.terrainFalloff,
       endX: b.x, endZ: b.z,
     };
   }
@@ -620,38 +722,23 @@ export class ToolController {
     const w = this.hooks.world();
     const minX = Math.min(a.x, b.x) - 2, maxX = Math.max(a.x, b.x) + 2;
     const minZ = Math.min(a.z, b.z) - 2, maxZ = Math.max(a.z, b.z) + 2;
-    const edgeIds = new Set<Id>();
+    const roadIds: Id[] = [];
     for (const e of w.roads.edges.values()) {
-      if (e.points.some((p) => p.x >= minX && p.x <= maxX && p.z >= minZ && p.z <= maxZ)) edgeIds.add(e.id);
+      if (e.points.some((p) => p.x >= minX && p.x <= maxX && p.z >= minZ && p.z <= maxZ)) roadIds.push(e.id);
     }
-    let totalCost = 0, totalRefund = 0, count = 0;
-    const errors: string[] = [];
-    if (!roadsOnly) {
-      const bIds = w.buildings.queryAabb(minX, minZ, maxX, maxZ).filter((x) => x.x >= minX && x.x <= maxX && x.z >= minZ && x.z <= maxZ).map((x) => x.id);
-      if (bIds.length) {
-        const r = w.demolishBuildings(bIds);
-        if (r.committed) { count += bIds.length; totalCost += r.costCents; totalRefund += r.refundCents; }
-        else errors.push(...r.errors.map((e) => e.message));
-      }
-      const infraIds: Id[] = [];
-      for (const l of w.infra.lines.values()) if (l.points.some((p) => p.x >= minX && p.x <= maxX && p.z >= minZ && p.z <= maxZ)) infraIds.push(l.id);
-      if (infraIds.length) {
-        const r = w.demolishInfra(infraIds);
-        if (r.committed) { count += infraIds.length; totalRefund += r.refundCents; }
-      }
-    }
-    if (edgeIds.size) {
-      const r = w.commitRoadDemolition(Array.from(edgeIds));
-      if (r.committed) { count += edgeIds.size; totalCost += r.costCents; totalRefund += r.refundCents; }
-      else errors.push(...r.errors.map((e) => e.message));
-    }
+    const buildingIds = roadsOnly ? [] : w.buildings.queryAabb(minX, minZ, maxX, maxZ)
+      .filter((x) => x.x >= minX && x.x <= maxX && x.z >= minZ && x.z <= maxZ).map((x) => x.id);
+    const infraIds: Id[] = [];
+    if (!roadsOnly) for (const l of w.infra.lines.values()) if (l.points.some((p) => p.x >= minX && p.x <= maxX && p.z >= minZ && p.z <= maxZ)) infraIds.push(l.id);
+    const count = roadIds.length + buildingIds.length + infraIds.length;
+    const res = w.demolishSelection({ buildingIds, roadIds, infraIds });
     this.hooks.onFeedback({
-      ok: count > 0 || errors.length === 0,
-      committed: count > 0,
-      message: count > 0 ? `Demolished ${count} item${count === 1 ? '' : 's'}` : 'Nothing demolished in selection',
-      detail: errors[0],
-      costCents: totalCost,
-      refundCents: totalRefund,
+      ok: res.committed,
+      committed: res.committed,
+      message: res.committed ? `Demolished ${count} item${count === 1 ? '' : 's'} in one undoable action` : res.errors[0]?.message ?? 'Nothing demolished in selection',
+      detail: res.errors.slice(1, 3).map((e) => e.message).join(' · ') || undefined,
+      costCents: res.committed ? res.costCents : undefined,
+      refundCents: res.committed ? res.refundCents : undefined,
     });
   }
 
@@ -660,6 +747,21 @@ export class ToolController {
     if (!a || !b) return;
     const s = this.state;
     const w = this.hooks.world();
+    if (s.kind === 'connection') {
+      if (Math.hypot(a.x - b.x, a.z - b.z) < 6) return;
+      const key = `cs:${Math.round(b.x / 8)}:${Math.round(b.z / 8)}:${a.x.toFixed(1)}:${a.z.toFixed(1)}:${s.connectionKind}:${s.connectionStyle}:${s.elevation}:${s.roadClass}:${s.maxGradePct}:${s.connectionAvoidWater}`;
+      if (key !== this.lastConnectionPreviewKey) {
+        this.lastConnectionPreviewKey = key;
+        this.setConnectionGhost(w.previewConnection(this.connectionInput({ x: a.x, z: a.z }, { x: b.x, z: b.z })), 'Release to review');
+      }
+      return;
+    }
+    if (s.kind === 'building_move') {
+      this.hoverPoint = b;
+      this.updateMovePreview(b);
+      this.hooks.onChanged();
+      return;
+    }
     if (s.kind === 'road' && s.roadMode === 'freeform') {
       const pts = this.freeform.length >= 2 ? this.freeform : [{ x: a.x, z: a.z }, { x: b.x, z: b.z }];
       const pv = w.previewRoad({ mode: 'freeform', roadClass: s.roadClass, elevation: s.elevation, freeformPoints: pts, snap: s.snap });
@@ -711,7 +813,25 @@ export class ToolController {
     if (!g) { this.statusLine = this.defaultHint(); return; }
     const p: Vec2 = { x: g.x, z: g.z };
 
-    if (s.kind === 'building') {
+    if (s.kind === 'connection') {
+      if (this.pendingConnection) { this.setConnectionGhost(this.pendingConnection.preview, 'Confirm or cancel'); return; }
+      if (!this.connectionStart) {
+        this.ghost = { kind: 'none', valid: false };
+        this.preview = null;
+        this.statusLine = this.defaultHint();
+      } else if (Math.hypot(p.x - this.connectionStart.x, p.z - this.connectionStart.z) >= 6) {
+        const key = `ch:${Math.round(p.x / 8)}:${Math.round(p.z / 8)}:${this.connectionStart.x.toFixed(1)}:${this.connectionStart.z.toFixed(1)}:${s.connectionKind}:${s.connectionStyle}:${s.elevation}:${s.roadClass}:${s.maxGradePct}:${s.connectionAvoidWater}:${w.roads.version}:${w.infra.version}:${w.buildings.version}`;
+        if (key !== this.lastConnectionPreviewKey) {
+          this.lastConnectionPreviewKey = key;
+          this.setConnectionGhost(w.previewConnection(this.connectionInput(this.connectionStart, p)), 'Tap B to review');
+        }
+        return;
+      } else {
+        this.statusLine = 'Point A set · move at least 6m to point B';
+      }
+    } else if (s.kind === 'building_move' && this.editSourceId) {
+      this.updateMovePreview(g);
+    } else if (s.kind === 'building') {
       const key = `b:${s.buildingDefId}:${Math.round(p.x * 2)}:${Math.round(p.z * 2)}:${s.buildingAngle.toFixed(2)}:${w.buildings.version}:${w.economy.balanceCents}`;
       if (key === this.lastPreviewKey) return;
       this.lastPreviewKey = key;
@@ -746,7 +866,7 @@ export class ToolController {
         } else {
           this.setRoadGhost(w.previewRoad(this.roadInput(this.chainStart, p, this.chainControl ?? undefined)));
         }
-      } else if (s.roadMode === 'upgrade' || s.roadMode === 'elevation') {
+      } else if (s.roadMode === 'upgrade' || s.roadMode === 'replace' || s.roadMode === 'elevation') {
         const near = nearestEdge(w, p);
         if (near) {
           const e = w.roads.edges.get(near)!;
@@ -804,6 +924,87 @@ export class ToolController {
     this.hooks.onChanged();
   }
 
+  private updateMovePreview(g: { x: number; y: number; z: number }): void {
+    const w = this.hooks.world();
+    const s = this.state;
+    const id = this.editSourceId;
+    if (!id) return;
+    const key = `bm:${id}:${Math.round(g.x * 2)}:${Math.round(g.z * 2)}:${s.buildingAngle.toFixed(2)}:${w.buildings.version}:${w.roads.version}:${this.movePending}`;
+    if (key === this.lastPreviewKey) return;
+    this.lastPreviewKey = key;
+    const pv = w.previewBuildingEdit(id, 'move', { x: g.x, z: g.z, angle: s.buildingAngle, snapToRoad: s.snapBuildingToRoad });
+    this.preview = pv;
+    const inst = pv.buildingPreview?.instance;
+    this.ghost = {
+      kind: 'building', valid: pv.ok && pv.affordable,
+      building: { defId: s.buildingDefId, x: inst?.x ?? g.x, y: inst?.y ?? g.y, z: inst?.z ?? g.z, angle: inst?.angle ?? s.buildingAngle, radius: BUILDING_DEFS[s.buildingDefId]?.radius },
+    };
+    this.setStatus(pv, this.movePending ? (this.editMode === 'move' ? 'Confirm relocation' : 'Confirm duplicate') : `Tap to review ${this.editMode}`);
+  }
+
+  private connectionInput(start: Vec2, end: Vec2): ConnectionInput {
+    const s = this.state;
+    const customClass = s.connectionKind === 'road' || s.connectionKind === 'bridge' || s.connectionKind === 'tunnel';
+    return {
+      kind: s.connectionKind, start, end,
+      roadClass: customClass ? s.roadClass : undefined,
+      elevation: s.connectionKind === 'bridge' ? Math.max(1, s.elevation) as ElevationLevel : s.connectionKind === 'tunnel' || s.connectionKind === 'metro_tunnel' ? -1 : s.elevation,
+      style: s.connectionStyle, maxGradePct: s.maxGradePct, avoidWater: s.connectionAvoidWater, snap: s.snap,
+    };
+  }
+
+  private prepareConnection(start: Vec2, end: Vec2): void {
+    const input = this.connectionInput(start, end);
+    const preview = this.hooks.world().previewConnection(input);
+    this.pendingConnection = { input, preview };
+    this.connectionStart = start;
+    this.setConnectionGhost(preview, 'Review & Confirm');
+    this.hooks.onFeedback({
+      ok: preview.ok && preview.affordable,
+      message: preview.ok ? 'A→B route ready for confirmation' : 'No valid A→B route',
+      detail: preview.ok ? `${Math.round(preview.connection?.lengthMeters ?? 0)}m · ${formatMoney(preview.costCents)} · Confirm to build` : preview.errors[0]?.message,
+    });
+    this.hooks.onChanged();
+  }
+
+  confirmConnection(): boolean {
+    const pending = this.pendingConnection;
+    if (!pending) return false;
+    if (!pending.preview.ok || !pending.preview.affordable) {
+      this.hooks.onFeedback({ ok: false, message: pending.preview.errors[0]?.message ?? 'Insufficient funds for this connection.' });
+      return false;
+    }
+    const res = this.hooks.world().commitConnection(pending.input);
+    this.report(res, res.committed ? `Connected A→B (${Math.round(res.connection?.lengthMeters ?? 0)}m)` : 'Connection failed validation');
+    if (res.committed) {
+      this.pendingConnection = null;
+      this.connectionStart = null;
+      this.lastConnectionPreviewKey = '';
+      this.ghost = { kind: 'none', valid: false };
+      this.preview = null;
+    } else {
+      pending.preview = res;
+      this.setConnectionGhost(res, 'Review & Confirm');
+    }
+    this.hooks.onChanged();
+    return res.committed;
+  }
+
+  private setConnectionGhost(pv: BundlePreview, verb: string): void {
+    this.preview = pv;
+    if (pv.roadPlan) {
+      const polys = pv.roadPlan.previewEdges.filter((e) => e.points.length >= 2).map((e) => e.points);
+      this.ghost = {
+        kind: 'road', valid: pv.ok && pv.affordable, points: polys[0], polylines: polys,
+        width: ROAD_DEFS[pv.roadPlan.patch?.createdEdges[0]?.roadClass ?? this.state.roadClass]?.width ?? 10,
+      };
+    } else {
+      const line = pv.infraPreview?.line;
+      this.ghost = { kind: 'infra', valid: pv.ok && pv.affordable, points: line?.points ?? [], width: line?.kind === 'rail' || line?.kind === 'metro_tunnel' ? 4 : 1.8 };
+    }
+    this.setStatus(pv, verb);
+  }
+
   private setRoadGhost(pv: BundlePreview): void {
     this.preview = pv;
     const plan = pv.roadPlan;
@@ -825,7 +1026,11 @@ export class ToolController {
     const money = pv.costCents > 0 ? `${formatMoney(pv.costCents)}${pv.refundCents > 0 ? ` (−${formatMoney(pv.refundCents)} refund)` : ''}` : pv.refundCents > 0 ? `+${formatMoney(pv.refundCents)} refund` : 'Free';
     if (!pv.ok) this.statusLine = pv.errors[0]?.message ?? 'Invalid placement';
     else if (!pv.affordable) this.statusLine = `Need ${formatMoney(Math.max(0, net))} — insufficient city funds`;
-    else this.statusLine = `${verb} · ${money}${pv.warnings[0] ? ` · ${pv.warnings[0].message}` : ''}`;
+    else {
+      const c = pv.connection;
+      const engineering = c ? ` · ${Math.round(c.lengthMeters)}m · ≤${c.maxSlopePct.toFixed(1)}% · ${Math.abs(c.maxElevationM - c.minElevationM) < 0.5 ? `${c.minElevationM.toFixed(0)}m` : `${c.minElevationM.toFixed(0)}…${c.maxElevationM.toFixed(0)}m`}${c.junctionCount ? ` · ${c.junctionCount} junction${c.junctionCount === 1 ? '' : 's'}` : ''}` : '';
+      this.statusLine = `${verb} · ${money}${engineering}${pv.warnings[0] ? ` · ${pv.warnings[0].message}` : ''}`;
+    }
   }
 
   private report(res: BundlePreview & { committed?: boolean }, success: string): void {
@@ -843,8 +1048,10 @@ export class ToolController {
   private defaultHint(): string {
     const s = this.state;
     switch (s.kind) {
+      case 'connection': return 'Tap A then B, or drag A→B · live validated route · explicit Confirm / Cancel';
       case 'inspect': return 'Drag to pan · two-finger pinch/twist or wheel/right-drag · tap any object to inspect';
       case 'road': return s.roadMode === 'grid' ? 'Drag a rectangle for a street grid' : s.roadMode === 'freeform' ? 'Drag to draw road' : s.roadMode === 'roundabout' ? 'Tap roundabout center' : 'Tap start & end (or drag) · Shift chains roads';
+      case 'building_move': return this.movePending ? `Review ${this.editMode} · Enter/Confirm to apply · Esc cancels` : `Aim at the ${this.editMode === 'move' ? 'new lot' : 'copy location'} and tap (or drag) · R rotates · Enter confirms`;
       case 'building': return `Tap to place ${BUILDING_DEFS[s.buildingDefId]?.name ?? s.buildingDefId} · R rotates`;
       case 'infra': return `Tap start & end or drag for ${INFRA_DEFS[s.infraKind].name}`;
       case 'zone': return `Paint ${ZONE_DEFS[s.zone]?.name ?? 'zone'} · drag or tap`;

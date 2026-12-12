@@ -57,6 +57,8 @@ import {
   type TerrainBrushPreview,
   type TerrainState,
 } from './terrain';
+import { dominantResourceAtCell, resourceFields, specializationSuitability } from './resources';
+import { solveConnection, type ConnectionContext, type ConnectionInput, type ConnectionMetrics } from './connectionPlanner';
 import {
   adjustEdgesElevation,
   applyRoadPatch,
@@ -84,14 +86,15 @@ import {
   BuildingManager,
   frontDoorPoint,
   parkingCapacity,
+  levelCapacityMult,
   type BuildingInstance,
   type BuildingPatch,
   type PlacementPreview,
   type PlacementRequest,
 } from '../buildings/manager';
-import { ZoneSystem, computeDemand, type District, type ZoneBrushInput, type ZonePreview } from '../zoning/zones';
+import { ZoneSystem, computeDemand, cloneDistrict, type District, type DistrictPatch, type ZoneBrushInput, type ZonePreview } from '../zoning/zones';
 import { InfraManager, INFRA_DEFS, type InfraKind, type InfraLine, type InfraPreview } from '../utilities/infra';
-import { UtilitySystem, isOperational } from '../utilities/network';
+import { UtilitySystem, isOperational, type UtilityEnvironment } from '../utilities/network';
 import { PopulationSystem, type MobilityHost, type TripPurpose, type TripRequest } from '../citizens/population';
 import {
   TransitSystem,
@@ -131,6 +134,7 @@ export interface BundlePreview {
   zonePreview?: ZonePreview;
   terrainPreview?: TerrainBrushPreview;
   infraPreview?: InfraPreview;
+  connection?: ConnectionMetrics;
 }
 
 interface ShuttlePassenger {
@@ -198,6 +202,7 @@ export class GameWorld implements MobilityHost, TransitHost {
   private exportedTonnesThisTick = 0;
   private totalRoadMetersBuilt = 0;
   private goodsStock = 40;
+  private freightReserved = new Map<Id, number>();
   version = 1;
   readonly cellBlocker: CellBlocker;
 
@@ -239,6 +244,7 @@ export class GameWorld implements MobilityHost, TransitHost {
       disasters: this.disasters,
       population: this.population,
       alloc,
+      budgetFor: (b, dept) => this.districtServiceBudget(b, dept),
     });
     this.population.onDeath = (homeId) => this.services.recordDeath(homeId, this.tick);
     this.cellBlocker = (cx, cz) => {
@@ -279,7 +285,7 @@ export class GameWorld implements MobilityHost, TransitHost {
 
   private get costMult(): number { return this.buildCostMult; }
 
-  private utilityEnv() {
+  private utilityEnv(): UtilityEnvironment {
     return {
       tick: this.tick,
       daylight01: this.weather.daylight01,
@@ -287,6 +293,7 @@ export class GameWorld implements MobilityHost, TransitHost {
       wind01: this.weather.wind01,
       night01: this.weather.night01,
       serviceBudgets: this.economy.serviceBudgets,
+      budgetFor: (b, dept) => this.districtServiceBudget(b, dept),
       mode: this.mode,
     };
   }
@@ -305,6 +312,75 @@ export class GameWorld implements MobilityHost, TransitHost {
   }
 
   // ============================ PREVIEWS & COMMANDS ============================
+
+  private connectionContext(): ConnectionContext {
+    return {
+      roads: this.roads, terrain: this.terrain, buildings: this.buildings, infra: this.infra,
+      checker: this.roadChecker, tick: this.tick, maxMilestone: this.maxMilestone, costMult: this.costMult,
+    };
+  }
+
+  /** Obstacle-aware A→B preview backed by the exact authoritative road/infra patches. */
+  previewConnection(input: ConnectionInput): BundlePreview {
+    const sol = solveConnection(this.connectionContext(), input, this.previewAlloc(), false);
+    if (!sol.ok) {
+      return {
+        ok: false, costCents: 0, refundCents: 0, netCostCents: 0, affordable: true,
+        errors: sol.errors, warnings: sol.warnings, bundle: null, connection: sol.metrics,
+      };
+    }
+    const roadPatch = sol.roadPlan?.patch;
+    if (sol.roadPlan && roadPatch) {
+      const plan = sol.roadPlan;
+      const bundle: PatchBundle = {
+        label: `Connect ${input.kind} A→B`, roads: [roadPatch],
+        costCents: Math.round(plan.costCents * this.costMult), refundCents: plan.refundCents, category: 'construction',
+      };
+      const prev = this.makeBundlePreview(bundle, sol.errors, sol.warnings, { roadPlan: plan });
+      return { ...prev, connection: { ...sol.metrics, costCents: bundle.costCents } };
+    }
+    const infraPatch = sol.infraPreview?.patch;
+    if (sol.infraPreview && infraPatch) {
+      const ip = sol.infraPreview;
+      const bundle: PatchBundle = { label: infraPatch.label, infra: [infraPatch], costCents: ip.costCents, refundCents: 0, category: 'construction' };
+      const prev = this.makeBundlePreview(bundle, sol.errors, sol.warnings, { infraPreview: ip });
+      return { ...prev, connection: { ...sol.metrics, costCents: ip.costCents } };
+    }
+    return { ok: false, costCents: 0, refundCents: 0, netCostCents: 0, affordable: true, errors: [{ code: 'no_patch', message: 'Connection produced no construction patch.' }], warnings: [], bundle: null, connection: sol.metrics };
+  }
+
+  commitConnection(input: ConnectionInput): BundlePreview & { committed: boolean } {
+    const dry = solveConnection(this.connectionContext(), input, this.previewAlloc(), false);
+    if (!dry.ok) return { ...this.previewConnection(input), committed: false };
+    if (dry.roadInput) {
+      const plan = planRoadTool(this.roads, this.terrain, dry.roadInput, () => this.allocId(), this.tick, true, this.roadChecker, this.maxMilestone);
+      if (!plan.ok || !plan.patch) return { ...this.wrapSingle(plan, plan.costCents, 0, null, 'construction', plan), committed: false };
+      const bundle: PatchBundle = {
+        label: `Connect ${input.kind} A→B`, roads: [plan.patch],
+        costCents: Math.round(plan.costCents * this.costMult), refundCents: plan.refundCents, category: 'construction',
+      };
+      const prev = this.makeBundlePreview(bundle, plan.errors, plan.warnings, { roadPlan: plan });
+      if (!prev.affordable) return { ...prev, committed: false };
+      this.commitBundle(prev);
+      return { ...prev, connection: { ...dry.metrics, costCents: bundle.costCents }, committed: true };
+    }
+    if (dry.infraRequest) {
+      const r = dry.infraRequest;
+      const ip = this.infra.previewBuild(r.kind, r.points, r.elevation, this.terrain, () => this.allocId(), this.tick, this.maxMilestone, this.costMult, r.aBuilding, r.bBuilding, this.roadChecker);
+      if (!ip.ok || !ip.patch) return { ...this.wrapSingle(ip, ip.costCents, 0, null, 'construction', undefined, undefined, undefined, undefined, ip), committed: false };
+      const prev = this.makeBundlePreview({ label: ip.patch.label, infra: [ip.patch], costCents: ip.costCents, refundCents: 0, category: 'construction' }, ip.errors, ip.warnings, { infraPreview: ip });
+      if (!prev.affordable) return { ...prev, committed: false };
+      this.commitBundle(prev);
+      return { ...prev, connection: { ...dry.metrics, costCents: ip.costCents }, committed: true };
+    }
+    return { ...this.previewConnection(input), committed: false };
+  }
+
+  constructionHistory(): ReadonlyArray<{ seq: number; tick: number; label: string; costCents: number; refundCents: number; undone?: boolean }> {
+    const done = this.history.executed().map((r) => ({ seq: r.seq, tick: r.tick, label: r.bundle.label, costCents: r.bundle.costCents, refundCents: r.bundle.refundCents }));
+    const redo = this.history.redoable().slice().reverse().map((r) => ({ seq: r.seq, tick: r.tick, label: r.bundle.label, costCents: r.bundle.costCents, refundCents: r.bundle.refundCents, undone: true }));
+    return [...done, ...redo];
+  }
 
   previewRoad(input: RoadToolInput): BundlePreview {
     const plan = planRoadTool(
@@ -438,6 +514,26 @@ export class GameWorld implements MobilityHost, TransitHost {
     return { ok: true };
   }
 
+  previewBuildingEdit(id: Id, mode: 'move' | 'duplicate' | 'replace', req: { defId?: string; x?: number; z?: number; angle?: number; snapToRoad?: boolean }): BundlePreview {
+    return this.buildingEditPreview(id, mode, req, this.previewAlloc());
+  }
+
+  private buildingEditPreview(id: Id, mode: 'move' | 'duplicate' | 'replace', req: { defId?: string; x?: number; z?: number; angle?: number; snapToRoad?: boolean }, alloc: () => Id): BundlePreview {
+    const before = this.buildings.buildings.get(id);
+    if (!before) return { ok: false, costCents: 0, refundCents: 0, netCostCents: 0, affordable: true, errors: [ISSUE('missing', 'Building not found.')], warnings: [], bundle: null };
+    const ep = this.buildings.previewEdit(id, mode, { ...req, x: req.x ?? before.x, z: req.z ?? before.z, defId: req.defId ?? before.defId }, this.terrain, this.roads, mode === 'move' ? alloc : alloc, this.tick, this.maxMilestone, this.costMult, this.mode.buildTimeMult);
+    if (!ep.ok || !ep.patch) return this.wrapSingle(ep, ep.costCents, ep.refundCents, null, 'construction', undefined, ep);
+    const bundle: PatchBundle = { label: ep.patch.label, buildings: [ep.patch], costCents: ep.costCents, refundCents: ep.refundCents, category: 'construction' };
+    return this.makeBundlePreview(bundle, ep.errors, ep.warnings, { buildingPreview: ep });
+  }
+
+  commitBuildingEdit(id: Id, mode: 'move' | 'duplicate' | 'replace', req: { defId?: string; x?: number; z?: number; angle?: number; snapToRoad?: boolean }): BundlePreview & { committed: boolean } {
+    const prev = this.buildingEditPreview(id, mode, req, () => this.allocId());
+    if (!prev.ok || !prev.affordable) return { ...prev, committed: false };
+    this.commitBundle(prev);
+    return { ...prev, committed: true };
+  }
+
   previewDemolishBuildings(ids: Id[]): BundlePreview {
     const dp = this.buildings.previewDemolish(ids, this.tick);
     if (!dp.ok || !dp.patch) return this.wrapSingle(dp, dp.costCents, dp.refundCents, null, 'demolition', undefined, dp);
@@ -447,6 +543,39 @@ export class GameWorld implements MobilityHost, TransitHost {
 
   demolishBuildings(ids: Id[]): BundlePreview & { committed: boolean } {
     const prev = this.previewDemolishBuildings(ids);
+    if (!prev.ok || !prev.affordable) return { ...prev, committed: false };
+    this.commitBundle(prev);
+    return { ...prev, committed: true };
+  }
+
+  previewDemolishSelection(selection: { buildingIds?: Id[]; roadIds?: Id[]; infraIds?: Id[] }): BundlePreview {
+    const buildingIds = Array.from(new Set(selection.buildingIds ?? []));
+    const roadIds = Array.from(new Set(selection.roadIds ?? []));
+    const infraIds = Array.from(new Set(selection.infraIds ?? []));
+    const count = buildingIds.length + roadIds.length + infraIds.length;
+    if (!count) return { ok: false, costCents: 0, refundCents: 0, netCostCents: 0, affordable: true, errors: [ISSUE('empty_selection', 'Nothing removable is selected.')], warnings: [], bundle: null };
+    const bp = buildingIds.length ? this.buildings.previewDemolish(buildingIds, this.tick) : null;
+    const rp = roadIds.length ? planRoadDemolition(this.roads, roadIds, this.tick) : null;
+    const ip = infraIds.length ? this.infra.previewDemolish(infraIds, this.tick) : null;
+    const errors = [...(bp?.errors ?? []), ...(rp?.errors ?? []), ...(ip?.errors ?? [])];
+    const warnings = [...(bp?.warnings ?? []), ...(rp?.warnings ?? []), ...(ip?.warnings ?? [])];
+    const costCents = Math.round(((bp?.costCents ?? 0) + (rp?.costCents ?? 0) + (ip?.costCents ?? 0)) * this.costMult);
+    const refundCents = (bp?.refundCents ?? 0) + (rp?.refundCents ?? 0) + (ip?.refundCents ?? 0);
+    if (errors.length || (bp && !bp.patch) || (rp && !rp.patch) || (ip && !ip.patch)) {
+      return { ok: false, costCents, refundCents, netCostCents: costCents - refundCents, affordable: this.economy.canAfford(costCents), errors, warnings, bundle: null };
+    }
+    const bundle: PatchBundle = {
+      label: `Demolish selection (${count} item${count === 1 ? '' : 's'})`,
+      buildings: bp?.patch ? [bp.patch] : undefined,
+      roads: rp?.patch ? [rp.patch] : undefined,
+      infra: ip?.patch ? [ip.patch] : undefined,
+      costCents, refundCents, category: 'demolition',
+    };
+    return this.makeBundlePreview(bundle, [], warnings);
+  }
+
+  demolishSelection(selection: { buildingIds?: Id[]; roadIds?: Id[]; infraIds?: Id[] }): BundlePreview & { committed: boolean } {
+    const prev = this.previewDemolishSelection(selection);
     if (!prev.ok || !prev.affordable) return { ...prev, committed: false };
     this.commitBundle(prev);
     return { ...prev, committed: true };
@@ -491,25 +620,73 @@ export class GameWorld implements MobilityHost, TransitHost {
   }
 
   createDistrict(name?: string): District {
-    const d = this.zones.createDistrict(this.allocId(), name);
+    const d = this.zones.makeDistrict(this.allocId(), name);
+    const patch: DistrictPatch = { label: `Create ${d.name}`, id: d.id, before: null, after: cloneDistrict(d) };
+    this.commitBundle(this.makeBundlePreview({ label: patch.label, districts: [patch], costCents: 0, refundCents: 0, category: 'construction' }, [], []));
     this.pushEvent('policy', 'info', 'District created', `${d.name} is ready to paint with the District brush.`, { targetKind: 'district', targetId: d.id });
     return d;
+  }
+
+  updateDistrict(id: Id, change: Partial<Omit<District, 'id'>>, label = 'Update district'): { ok: boolean; error?: string } {
+    const patch = this.zones.previewDistrictUpdate(id, change, label);
+    if (!patch) return { ok: false, error: this.zones.districts.has(id) ? 'No district changes to apply.' : 'District not found.' };
+    this.commitBundle(this.makeBundlePreview({ label: patch.label, districts: [patch], costCents: 0, refundCents: 0, category: 'construction' }, [], []));
+    this.refreshDemand();
+    return { ok: true };
   }
 
   setDistrictPolicy(id: Id, key: keyof District['policies'], value: boolean): { ok: boolean; error?: string } {
     const d = this.zones.districts.get(id);
     if (!d) return { ok: false, error: 'District not found.' };
-    d.policies[key] = value;
-    this.pushEvent('policy', 'info', `${d.name}: ${key}`, value ? 'Policy enabled.' : 'Policy disabled.', { targetKind: 'district', targetId: id });
-    return { ok: true };
+    const r = this.updateDistrict(id, { policies: { ...d.policies, [key]: value } }, `${d.name}: ${key}`);
+    if (r.ok) this.pushEvent('policy', 'info', `${d.name}: ${key}`, value ? 'Policy enabled.' : 'Policy disabled.', { targetKind: 'district', targetId: id });
+    return r;
+  }
+
+  districtTaxRate(b: BuildingInstance, key: keyof TaxRates): number {
+    const d = b.districtId ? this.zones.districts.get(b.districtId) : undefined;
+    return d?.taxRates[key] ?? this.economy.taxRates[key];
+  }
+
+  districtServiceBudget(b: BuildingInstance, dept: ServiceDepartment): number {
+    const d = b.districtId ? this.zones.districts.get(b.districtId) : undefined;
+    return d?.serviceBudgets[dept] ?? this.economy.serviceBudgets[dept];
   }
 
   deleteDistrict(id: Id): { ok: boolean; error?: string } {
-    const p = this.zones.deleteDistrict(id);
+    const p = this.zones.previewDeleteDistrict(id);
     if (!p) return { ok: false, error: 'District not found.' };
-    const prev = this.makeBundlePreview({ label: p.label, zones: [p], costCents: 0, refundCents: 0, category: 'construction' }, [], []);
+    const prev = this.makeBundlePreview({ label: p.district.label, zones: [p.zone], districts: [p.district], costCents: 0, refundCents: 0, category: 'construction' }, [], []);
     this.commitBundle(prev);
+    this.refreshDemand();
     return { ok: true };
+  }
+
+  districtStats(id: Id): { cells: number; buildings: number; population: number; workers: number; happiness: number; landValue: number; monthlyTaxCents: number; powerRatio: number; waterRatio: number } | null {
+    const d = this.zones.districts.get(id);
+    if (!d) return null;
+    let cells = 0;
+    for (let i = 0; i < this.zones.districtOf.length; i++) if (this.zones.districtOf[i] === id) cells++;
+    let buildings = 0, population = 0, workers = 0, happy = 0, lv = 0, tax = 0, power = 0, water = 0, serviced = 0;
+    for (const b of this.buildings.buildings.values()) {
+      if (b.districtId !== id || b.status === 'rubble') continue;
+      const def = getBuildingDef(b.defId);
+      buildings++; population += b.occupancy; workers += b.workers; happy += b.happiness; lv += b.landValue;
+      if (def.taxClass !== 'none') {
+        const units = def.residents > 0 ? b.occupancy : b.workers;
+        const cap = Math.max(1, def.residents > 0 ? def.residents : def.jobs.reduce((a, v) => a + v, 0));
+        tax += dollarsToCents(def.baseTaxPerUnit * (units / cap) * (this.districtTaxRate(b, def.taxClass) / 10));
+      }
+      if (def.powerKw < -2 || def.waterM3Day < -1) { serviced++; power += b.powerRatio; water += b.waterRatio; }
+    }
+    return {
+      cells, buildings, population, workers,
+      happiness: buildings ? happy / buildings : 0,
+      landValue: buildings ? lv / buildings : 0,
+      monthlyTaxCents: Math.round(tax),
+      powerRatio: serviced ? power / serviced : 1,
+      waterRatio: serviced ? water / serviced : 1,
+    };
   }
 
   previewTerrain(opts: TerrainBrushOptions): BundlePreview {
@@ -531,14 +708,14 @@ export class GameWorld implements MobilityHost, TransitHost {
   }
 
   previewInfra(kind: InfraKind, points: readonly Vec2[], elevation: ElevationLevel = 0, aBuilding = 0, bBuilding = 0): BundlePreview {
-    const ip = this.infra.previewBuild(kind, points, elevation, this.terrain, this.previewAlloc(), this.tick, this.maxMilestone, this.costMult, aBuilding, bBuilding);
+    const ip = this.infra.previewBuild(kind, points, elevation, this.terrain, this.previewAlloc(), this.tick, this.maxMilestone, this.costMult, aBuilding, bBuilding, this.roadChecker);
     if (!ip.ok || !ip.patch) return this.wrapSingle(ip, ip.costCents, ip.refundCents, null, 'construction', undefined, undefined, undefined, undefined, ip);
     const bundle: PatchBundle = { label: ip.patch.label, infra: [ip.patch], costCents: ip.costCents, refundCents: ip.refundCents, category: 'construction' };
     return this.makeBundlePreview(bundle, ip.errors, ip.warnings, { infraPreview: ip });
   }
 
   buildInfra(kind: InfraKind, points: readonly Vec2[], elevation: ElevationLevel = 0, aBuilding = 0, bBuilding = 0): BundlePreview & { committed: boolean } {
-    const ip = this.infra.previewBuild(kind, points, elevation, this.terrain, () => this.allocId(), this.tick, this.maxMilestone, this.costMult, aBuilding, bBuilding);
+    const ip = this.infra.previewBuild(kind, points, elevation, this.terrain, () => this.allocId(), this.tick, this.maxMilestone, this.costMult, aBuilding, bBuilding, this.roadChecker);
     if (!ip.ok || !ip.patch) return { ...this.wrapSingle(ip, ip.costCents, ip.refundCents, null, 'construction', undefined, undefined, undefined, undefined, ip), committed: false };
     const prev = this.makeBundlePreview({ label: ip.patch.label, infra: [ip.patch], costCents: ip.costCents, refundCents: ip.refundCents, category: 'construction' }, ip.errors, ip.warnings, { infraPreview: ip });
     if (!prev.affordable) return { ...prev, committed: false };
@@ -659,7 +836,7 @@ export class GameWorld implements MobilityHost, TransitHost {
         if (forward) {
           for (const after of p.after) if (after === null) { /* handled per before below */ }
           for (let i = 0; i < p.before.length; i++) {
-            if (p.after[i] === null) this.population.removeFromBuilding(p.before[i].id);
+            if (p.after[i] === null || p.after[i]?.defId !== p.before[i].defId) this.population.removeFromBuilding(p.before[i].id);
           }
         } else {
           for (const after of p.after) if (after && !p.before.some((bf) => bf.id === after.id)) this.population.removeFromBuilding(after.id);
@@ -675,6 +852,9 @@ export class GameWorld implements MobilityHost, TransitHost {
     }
     if (b.zones?.length) {
       for (const p of forward ? b.zones : b.zones.slice().reverse()) this.zones.applyPatch(p, forward);
+    }
+    if (b.districts?.length) {
+      for (const p of forward ? b.districts : b.districts.slice().reverse()) this.zones.applyDistrictPatch(p, forward);
     }
     this.utilities.invalidate();
     this.solveUtilitiesNow();
@@ -803,12 +983,32 @@ export class GameWorld implements MobilityHost, TransitHost {
   removeTransitLine(id: Id): { ok: boolean } {
     const line = this.transit.lines.get(id);
     if (!line) return { ok: false };
+    // Recover affected riders BEFORE deleteLine discards queues and guided consists;
+    // otherwise waitingStop stays set forever and citizens can never plan another trip.
+    const recovered = new Map<Id, Id>();
+    const fallback = (preferred: Id): Id => {
+      if (preferred > 0 && this.buildings.buildings.has(preferred)) return preferred;
+      return line.stops.find((sid) => sid > 0 && this.buildings.buildings.has(sid)) ?? 0;
+    };
+    for (const [sid, q] of this.transit.stopQueues) {
+      for (const w of q) if (w.lineId === id) recovered.set(w.citizenId, fallback(sid > 0 ? sid : w.originBuilding));
+    }
+    for (const g of this.transit.guided.values()) {
+      if (g.lineId !== id) continue;
+      const legStop = line.stops[g.leg] ?? 0;
+      for (const p of g.passengers) recovered.set(p.citizenId, fallback(legStop));
+      g.passengers.length = 0;
+      g.active = false;
+    }
     const roadIds = this.transit.deleteLine(id);
     for (const vid of roadIds) {
       const v = this.traffic.vehicles.get(vid);
       if (v) this.traffic.cancelVehicle(v, 'demolished');
     }
-    this.pushEvent('transit', 'info', `${line.name} closed`, 'Waiting riders returned home; road vehicles retired.');
+    for (const [cid, fb] of recovered) {
+      if (this.population.active[cid - 1]) this.population.abortTrip([cid], fb, this.tick);
+    }
+    this.pushEvent('transit', 'info', `${line.name} closed`, `${recovered.size} rider${recovered.size === 1 ? '' : 's'} returned to a stop to replan; road vehicles retired.`);
     this.version++;
     return { ok: true };
   }
@@ -910,8 +1110,8 @@ export class GameWorld implements MobilityHost, TransitHost {
 
     // 2. Utilities & waste (network solve every 6 ticks or after edits; waste each tick).
     if (tick % 6 === 0) this.solveUtilitiesNow();
-    this.wasteThisTick = this.utilities.stepWaste(this.buildings, this.economy.serviceBudgets, this.mode.freeUpkeep).recyclingCents;
-    this.utilities.updateServiceCoverageSlice(this.buildings, this.economy.serviceBudgets, this.weather.night01, this.population.totals.unemploymentRate);
+    this.wasteThisTick = this.utilities.stepWaste(this.buildings, this.economy.serviceBudgets, this.mode.freeUpkeep, (b, dept) => this.districtServiceBudget(b, dept)).recyclingCents;
+    this.utilities.updateServiceCoverageSlice(this.buildings, this.economy.serviceBudgets, this.weather.night01, this.population.totals.unemploymentRate, (b, dept) => this.districtServiceBudget(b, dept));
 
     // 3. Environment fields, demand & private growable development.
     this.zones.updateFieldsSlice(this.buildings, this.roads, this.terrain);
@@ -1025,6 +1225,8 @@ export class GameWorld implements MobilityHost, TransitHost {
     this.traffic.step(tick);
     this.services.stepWorking(tick, this.economy.serviceBudgets);
 
+    this.stepGoodsLogistics(tick);
+
     // 9. Economy, monthly close & missions.
     let parked = 0;
     for (const n of this.parkedCarsByBuilding.values()) parked += n;
@@ -1038,6 +1240,8 @@ export class GameWorld implements MobilityHost, TransitHost {
       transitUpkeepDollarsMonth: this.lastTransitUpkeepDollars,
       parkedVehicles: parked,
       exportedTonnes: this.exportedTonnesThisTick,
+      taxRateFor: (b, key) => this.districtTaxRate(b, key),
+      serviceBudgetFor: (b, dept) => this.districtServiceBudget(b, dept),
     });
     if (tick % TICKS_PER_HOUR === 0) {
       this.economy.flushHourly(tick);
@@ -1062,6 +1266,81 @@ export class GameWorld implements MobilityHost, TransitHost {
     }
 
     if (tick % 30 === 0) updateEdgeEnvironmentBlocks(this.roads, this.terrain, tick);
+  }
+
+  /** Resource-scaled production and genuine road freight from factories/warehouses to shops. */
+  private stepGoodsLogistics(tick: number): void {
+    const producers: BuildingInstance[] = [];
+    const consumers: BuildingInstance[] = [];
+    let totalStock = 0;
+    for (const b of this.buildings.buildings.values()) {
+      b.visitors *= 0.9995;
+      if (!isOperational(b)) continue;
+      const def = getBuildingDef(b.defId);
+      if (def.taxClass === 'ind' && def.growableZone === ZONE.INDUSTRIAL) {
+        const spec = def.specialization && def.specialization !== 'tourism' ? def.specialization : undefined;
+        const districtSpec = b.districtId ? this.zones.districts.get(b.districtId)?.specialization : undefined;
+        const richness = spec ? specializationSuitability(this.terrain, b.x, b.z, spec) : 1;
+        const policy = b.districtId ? this.zones.districts.get(b.districtId)?.policies : undefined;
+        const policyMult = (spec === 'oil' || spec === 'ore') && policy?.smokeBan ? 0.82 : 1;
+        const match = spec ? (districtSpec === spec ? 1 : 0.35) : 1;
+        const output = b.workers * 0.00135 * (0.25 + richness * 1.35) * policyMult * match * (0.65 + 0.35 * b.happiness / 100);
+        b.goodsTonnes = Math.min(80, b.goodsTonnes + output);
+        producers.push(b);
+      } else if (def.taxClass === 'com' || def.growableZone === ZONE.MIXED || def.id === 'cargo_terminal') {
+        if (def.id !== 'cargo_terminal') {
+          const use = b.workers * 0.00042;
+          const sold = Math.min(b.goodsTonnes, use);
+          b.goodsTonnes -= sold;
+          if (sold + 1e-8 < use && b.workers > 0) b.goodsShortageTicks++;
+          else b.goodsShortageTicks = Math.max(0, b.goodsShortageTicks - 3);
+          if (b.goodsShortageTicks > 120) b.happiness = clamp(b.happiness - 0.018, 0, 100);
+        }
+        consumers.push(b);
+      }
+      totalStock += b.goodsTonnes;
+    }
+    this.goodsStock = totalStock;
+    if (tick % 24 !== 0) return;
+    const reserved = (id: Id) => this.freightReserved.get(id) ?? 0;
+    let dispatched = 0;
+    producers.sort((a, b) => (b.goodsTonnes - reserved(b.id)) - (a.goodsTonnes - reserved(a.id)) || a.id - b.id);
+    consumers.sort((a, b) => (a.goodsTonnes + reserved(a.id)) - (b.goodsTonnes + reserved(b.id)) || a.id - b.id);
+    for (const from of producers) {
+      if (dispatched >= 4) break;
+      const available = Math.min(8, from.goodsTonnes - reserved(from.id));
+      if (available < 1.5 || !from.accessEdgeId) continue;
+      let best: BuildingInstance | undefined;
+      let bestScore = Infinity;
+      for (const to of consumers) {
+        if (to.id === from.id || !to.accessEdgeId) continue;
+        const cap = getBuildingDef(to.defId).id === 'cargo_terminal' ? 120 : 36;
+        const room = cap - to.goodsTonnes - reserved(to.id);
+        if (room < 1.5) continue;
+        const score = Math.hypot(to.x - from.x, to.z - from.z) + (to.goodsTonnes + reserved(to.id)) * 90;
+        if (score < bestScore) { bestScore = score; best = to; }
+      }
+      if (!best) continue;
+      const amount = Math.min(available, getBuildingDef(best.defId).id === 'cargo_terminal' ? 120 : 36 - best.goodsTonnes - reserved(best.id));
+      this.freightReserved.set(from.id, reserved(from.id) + amount);
+      this.freightReserved.set(best.id, reserved(best.id) + amount);
+      this.router.request({
+        kind: 'truck', from: { edgeId: from.accessEdgeId, worldS: from.accessS, side: from.accessSide || -1 },
+        to: { edgeId: best.accessEdgeId, worldS: best.accessS, side: best.accessSide || -1 },
+        homeBuildingId: from.id, destBuildingId: best.id, cargoTonnes: amount, priority: 0,
+        onSpawned: (vid) => {
+          from.goodsTonnes = Math.max(0, from.goodsTonnes - amount);
+          this.freightReserved.set(from.id, Math.max(0, (this.freightReserved.get(from.id) ?? 0) - amount));
+          this.tripMeta.set(vid, { fromBuilding: from.id, toBuilding: best!.id, kind: 'truck', reservedOriginParking: false });
+        },
+        onFailed: () => {
+          // Unreachable/full network: release both holds so production and shelf space never deadlock.
+          this.freightReserved.set(from.id, Math.max(0, (this.freightReserved.get(from.id) ?? 0) - amount));
+          this.freightReserved.set(best!.id, Math.max(0, (this.freightReserved.get(best!.id) ?? 0) - amount));
+        },
+      }, tick);
+      dispatched++;
+    }
   }
 
   private solveUtilitiesNow(): void {
@@ -1106,6 +1385,8 @@ export class GameWorld implements MobilityHost, TransitHost {
       if (def.garbageKgDay > 0 && b.wasteKg > Math.max(150, def.garbageKgDay * 5)) this.buildings.addProblem(b, 'garbage');
       if (b.crime > 0.55) this.buildings.addProblem(b, 'crime');
       if (b.pollution > 55 && def.taxClass === 'res') this.buildings.addProblem(b, 'pollution');
+      if (def.taxClass === 'com' && b.goodsShortageTicks > 120) this.buildings.addProblem(b, 'no_goods');
+      if (def.growableZone === ZONE.INDUSTRIAL && b.goodsTonnes >= 79) this.buildings.addProblem(b, 'storage_full');
       if (def.jobs.some((j) => j > 0) && b.workers < 2 && this.population.totals.citizens > 20) this.buildings.addProblem(b, 'no_workers');
     }
   }
@@ -1302,8 +1583,16 @@ export class GameWorld implements MobilityHost, TransitHost {
       return;
     }
 
-    // 3. Citizen trip.
+    // 3. Freight delivery: the vehicle carries inventory removed from its producer at spawn.
     const meta = this.tripMeta.get(v.id);
+    if (meta?.kind === 'truck') {
+      const dest = this.buildings.buildings.get(meta.toBuilding);
+      if (dest && v.cargoTonnes > 0) dest.goodsTonnes = Math.min(getBuildingDef(dest.defId).id === 'cargo_terminal' ? 120 : 36, dest.goodsTonnes + v.cargoTonnes);
+      this.freightReserved.set(meta.toBuilding, Math.max(0, (this.freightReserved.get(meta.toBuilding) ?? 0) - v.cargoTonnes));
+      this.tripMeta.delete(v.id);
+      v.cargoTonnes = 0;
+      return;
+    }
     if (v.passengers.length) {
       this.population.completeTrip(v.passengers, v.destBuildingId, this.tick, v.kind);
       this.applyTripSideEffects(v.passengers, v.destBuildingId);
@@ -1326,9 +1615,13 @@ export class GameWorld implements MobilityHost, TransitHost {
     if (!b) return;
     const def = getBuildingDef(b.defId);
     if (def.taxClass === 'com') {
-      // Shoppers purchase goods; commercial turnover improves when industrial supply is healthy.
-      b.happiness = clamp(b.happiness + Math.min(2, citizenIds.length * 0.3), 0, 100);
-      this.goodsStock = Math.max(0, this.goodsStock - citizenIds.length * 0.05);
+      // Shoppers buy from the destination shop's actual inventory, not a city-wide magic pool.
+      const purchased = Math.min(b.goodsTonnes, citizenIds.length * 0.05);
+      b.goodsTonnes -= purchased;
+      b.visitors = Math.min(200, b.visitors + citizenIds.length);
+      const fulfilled = citizenIds.length ? purchased / (citizenIds.length * 0.05) : 1;
+      b.happiness = clamp(b.happiness + Math.min(2, citizenIds.length * 0.3) * fulfilled - (1 - fulfilled) * 0.8, 0, 100);
+      this.goodsStock = Math.max(0, this.goodsStock - purchased);
     } else if (def.category === 'health') {
       for (const cid of citizenIds) {
         const i = cid - 1;
@@ -1338,6 +1631,14 @@ export class GameWorld implements MobilityHost, TransitHost {
   }
 
   private handleVehicleCancel(v: Vehicle, reason: 'demolished' | 'unreachable' | 'watchdog'): void {
+    const freight = this.tripMeta.get(v.id);
+    if (freight?.kind === 'truck') {
+      const origin = this.buildings.buildings.get(freight.fromBuilding);
+      if (origin && v.cargoTonnes > 0) origin.goodsTonnes = Math.min(80, origin.goodsTonnes + v.cargoTonnes);
+      // Reservations are keyed by destination building ID, never by vehicle ID.
+      this.freightReserved.set(freight.toBuilding, Math.max(0, (this.freightReserved.get(freight.toBuilding) ?? 0) - v.cargoTonnes));
+      this.tripMeta.delete(v.id);
+    }
     if (v.serviceTaskId) this.services.onVehicleCancelled(v.id, reason);
     const list = this.shuttlePassengers.get(v.id);
     if (list) {
@@ -1457,7 +1758,7 @@ export class GameWorld implements MobilityHost, TransitHost {
     const def = getBuildingDef(b.defId);
     const door = frontDoorPoint(b);
     return {
-      id: b.id, defId: b.defId, name: def.name, category: def.category, description: def.description,
+      id: b.id, defId: b.defId, x: b.x, y: b.y, z: b.z, angle: b.angle, goodsTonnes: b.goodsTonnes, visitors: b.visitors, name: def.name, category: def.category, description: def.description,
       level: b.level, status: b.status, growable: b.growable, condition: b.condition, damage: b.damage, fire: b.fire,
       occupants: b.occupancy, residentCap: def.residents, workers: b.workers,
       jobCap: def.jobs.reduce((s, j) => s + j, 0),
@@ -1578,6 +1879,60 @@ export class GameWorld implements MobilityHost, TransitHost {
         const floors = Math.max(1, Math.round(d.height / 3.4)) * b.level;
         return clamp01((floors * d.width * d.depth) / Math.max(64, (d.width + 16) * (d.depth + 16) * 12));
       }
+      case 'roadNetwork': {
+        let best = 0;
+        for (const eid of queryEdgeIds(this.roads, x - 5, z - 5, x + 5, z + 5)) {
+          const e = this.roads.edges.get(eid);
+          if (e) best = Math.max(best, e.elevation === -1 ? 0.35 : e.elevation > 0 ? 0.75 : 1);
+        }
+        return best;
+      }
+      case 'sewage': {
+        if (b) {
+          const d = getBuildingDef(b.defId);
+          if (d.sewageM3Day < -0.5) return b.sewaged ? clamp01(1 - Math.max(0, this.zones.pollution[cellIdx]) / 160) : 0;
+          if (d.sewageM3Day > 0) return 1;
+        }
+        const t = this.utilities.totals;
+        return t.sewageLoadM3Day > 0 ? clamp01(t.sewageTreatedM3Day / t.sewageLoadM3Day) : 1;
+      }
+      case 'garbage': {
+        if (b) {
+          const d = getBuildingDef(b.defId);
+          if (d.wasteProcessKgDay > 0 || d.wasteStoreTonnes > 0) {
+            const cap = Math.max(1000, d.wasteStoreTonnes * 1000);
+            return clamp01(1 - b.wasteKg / cap);
+          }
+          const cap = Math.max(250, d.garbageKgDay * 14 * (b.growable ? levelCapacityMult(b.level) : 1));
+          return d.garbageKgDay > 0 ? clamp01(1 - b.wasteKg / cap) : 1;
+        }
+        const t = this.utilities.totals;
+        return t.wasteGeneratedKgDay > 0 ? clamp01(t.wasteProcessedKgDay / t.wasteGeneratedKgDay + (t.wasteStoredTonnes < t.wasteCapacityTonnes * 0.9 ? 0.35 : 0)) : 1;
+      }
+      case 'police': return b ? clamp01(b.policeCoverage) : 0;
+      case 'groundwater': return resourceFields(this.terrain).groundwater[cellIdx];
+      case 'resources': return dominantResourceAtCell(this.terrain, cellIdx);
+      case 'tourism': {
+        if (!b) return 0;
+        const d = getBuildingDef(b.defId);
+        if (d.specialization === 'tourism' || d.service === 'landmark' || d.id === 'sp_hotel') return clamp01(0.55 + b.happiness / 220 + b.visitors / 80);
+        if (d.growableZone === ZONE.COMMERCIAL || d.growableZone === ZONE.MIXED) return clamp01(b.visitors / 30 + b.landValue / 240);
+        if (d.service === 'park') return clamp01(d.radius / 180 + b.landValue / 300);
+        return 0;
+      }
+      case 'economy': {
+        if (b) {
+          const d = getBuildingDef(b.defId);
+          if (d.taxClass === 'none') return 0;
+          const res = d.residents > 0;
+          const cap = Math.max(1, res ? d.residents : d.jobs.reduce((sum, j) => sum + j, 0));
+          const occupied = res ? b.occupancy / cap : b.workers / cap;
+          const rate = this.districtTaxRate(b, d.taxClass);
+          return clamp01(occupied * 0.72 + b.happiness / 450 + clamp01((rate - 4) / 16) * 0.18);
+        }
+        const pop = this.population.totals.citizens;
+        return pop > 0 ? clamp01((1 - this.population.totals.unemploymentRate) * 0.7 + (this.population.totals.workforce > 0 ? this.population.totals.employed / this.population.totals.workforce : 1) * 0.3) : 0;
+      }
     }
   }
 
@@ -1662,14 +2017,16 @@ export class GameWorld implements MobilityHost, TransitHost {
     this.tripMeta.clear();
     this.shuttlePassengers.clear();
     this.parkedCarsByBuilding.clear();
+    this.freightReserved.clear();
     this.goodsStock = raw.goodsStock ?? 40;
     this.customModels.restore(raw.customModels);
     this.environment = sanitizeEnvironmentConfig(raw.environment);
     this.roadChecker = this.buildings.makeCorridorChecker();
     // Re-bind transit stop queues as waiting passengers in population.
+    const boundRiders = new Set<Id>();
     for (const [stopId, q] of this.transit.stopQueues) {
-      const lineId = q[0]?.lineId ?? 0;
       for (const w of q) {
+        boundRiders.add(w.citizenId);
         const idx = w.citizenId - 1;
         if (this.population.active[idx]) {
           this.population.currentBuilding[idx] = 0;
@@ -1678,7 +2035,35 @@ export class GameWorld implements MobilityHost, TransitHost {
           this.population.purpose[idx] = w.purpose;
         }
       }
-      void lineId;
+    }
+    for (const e of this.transit.egress) boundRiders.add(e.citizenId);
+    // Guided consists are intentionally not persisted. Riders who were onboard still carry
+    // waitingStop but no queue entry: resume waiting at a served stop, or safely replan.
+    for (let idx = 0; idx < this.population.active.length; idx++) {
+      if (!this.population.active[idx]) continue;
+      const cid = idx + 1;
+      const sid = this.population.waitingStop[idx];
+      if (!sid || boundRiders.has(cid)) continue;
+      const dest = this.population.destBuilding[idx];
+      const line = sid > 0 && this.buildings.buildings.has(sid)
+        ? Array.from(this.transit.lines.values()).sort((a, b) => a.id - b.id)
+          .find((l) => l.active && l.mode !== 'cargoTrain' && l.mode !== 'taxi' && l.stops.includes(sid))
+        : undefined;
+      if (line && dest > 0 && this.buildings.buildings.has(dest)) {
+        const q = this.transit.stopQueues.get(sid) ?? [];
+        q.push({
+          citizenId: cid,
+          originBuilding: this.population.home[idx] || sid,
+          destBuilding: dest,
+          purpose: this.population.purpose[idx] as TripPurpose,
+          readyTick: this.tick,
+          lineId: line.id,
+          enqueuedTick: this.tick,
+        });
+        this.transit.stopQueues.set(sid, q);
+      } else {
+        this.population.abortTrip([cid], sid > 0 && this.buildings.buildings.has(sid) ? sid : 0, this.tick);
+      }
     }
     this.population.refreshTotals(this.buildings);
     this.utilities.invalidate();

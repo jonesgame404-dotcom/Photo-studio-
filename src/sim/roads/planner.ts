@@ -70,6 +70,8 @@ export interface RoadToolInput {
   targetEdgeIds?: Id[];
   targetClass?: RoadClassId;
   targetElevation?: ElevationLevel;
+  /** Player slope control in percent (4..20); clamped to the road's engineering ceiling. */
+  maxGradePct?: number;
 }
 
 export interface RoadPlanResult {
@@ -167,6 +169,39 @@ function offsetCenterline(pts: readonly Vec3[], distance: number): Vec3[] {
   return out;
 }
 
+function sliceFlatPath(points: readonly Vec3[], s0: number, s1: number): Vec3[] {
+  const cum: number[] = [0];
+  for (let i = 1; i < points.length; i++) cum.push(cum[i - 1] + dist2D(points[i - 1], points[i]));
+  const total = cum[cum.length - 1] ?? 0;
+  const a = clamp(s0, 0, total), b = clamp(s1, a, total);
+  const at = (s: number): Vec3 => {
+    let i = 1;
+    while (i < cum.length - 1 && cum[i] < s) i++;
+    const p = points[Math.max(0, i - 1)], q = points[Math.min(points.length - 1, i)];
+    const f = clamp((s - cum[i - 1]) / Math.max(1e-6, cum[i] - cum[i - 1]), 0, 1);
+    return { x: p.x + (q.x - p.x) * f, y: p.y + (q.y - p.y) * f, z: p.z + (q.z - p.z) * f };
+  };
+  const out = [at(a)];
+  for (let i = 1; i < points.length - 1; i++) if (cum[i] > a + 0.2 && cum[i] < b - 0.2) out.push({ ...points[i] });
+  out.push(at(b));
+  return out;
+}
+
+function snapNeedsHighwayRamp(g: RoadGraph, snap: SnapTarget): boolean {
+  if (snap.kind === 'edge') {
+    const e = g.edges.get(snap.edgeId);
+    return !!e && !ROAD_DEFS[e.roadClass].highwayOnly && e.roadClass !== 'ramp';
+  }
+  if (snap.kind === 'node') {
+    const n = g.nodes.get(snap.nodeId);
+    return !!n && n.edges.some((id) => {
+      const e = g.edges.get(id);
+      return !!e && !ROAD_DEFS[e.roadClass].highwayOnly && e.roadClass !== 'ramp';
+    });
+  }
+  return false;
+}
+
 export function planRoadTool(
   g: RoadGraph,
   t: TerrainState,
@@ -179,13 +214,13 @@ export function planRoadTool(
 ): RoadPlanResult {
   const flags = input.snap ?? DEFAULT_SNAP_FLAGS;
 
-  if (input.mode === 'upgrade') {
+  if (input.mode === 'upgrade' || input.mode === 'replace') {
     const targetClass = input.targetClass ?? input.roadClass;
     const def = ROAD_DEFS[targetClass];
     if (def.milestone > maxMilestone) {
       return fail([{ code: 'locked', message: `${def.name} unlocks at milestone ${def.milestone}.` }]);
     }
-    const res = buildUpgradePatch(g, t, input.targetEdgeIds ?? [], targetClass, input.addons ?? {}, checker);
+    const res = buildUpgradePatch(g, t, input.targetEdgeIds ?? [], targetClass, input.addons ?? {}, checker, input.mode === 'replace', tick);
     return {
       ok: res.ok,
       costCents: res.costCents,
@@ -220,7 +255,8 @@ export function planRoadTool(
     return fail([{ code: 'locked', message: `${def.name} unlocks at milestone ${def.milestone} (Sandbox/Creative unlock all).` }]);
   }
 
-  const builder = new RoadGraphBuilder(g, t, alloc, tick, realIds);
+  const gradeLimit = input.maxGradePct === undefined ? undefined : clamp(input.maxGradePct / 100, 0.04, Math.min(0.2, def.maxGrade));
+  const builder = new RoadGraphBuilder(g, t, alloc, tick, realIds, gradeLimit);
   let lengthMeters = 0;
   const add = (
     pts: Vec3[],
@@ -263,16 +299,37 @@ export function planRoadTool(
     pts[0] = { x: sa.x, y: sa.y, z: sa.z };
     pts[pts.length - 1] = { x: sb.x, y: sb.y, z: sb.z };
     add(pts, sa, sb);
-  } else if (input.mode === 'freeform') {
+  } else if (input.mode === 'freeform' || input.mode === 'connect') {
     const raw = input.freeformPoints ?? [];
-    if (raw.length < 2) return fail([{ code: 'incomplete', message: 'Drag a freeform path with at least two points.' }]);
-    const simplified = simplifyPolyline(raw.map((p) => ({ x: p.x, y: 0, z: p.z })), 2.2);
-    const smoothed = chaikin(simplified, 2);
+    if (raw.length < 2) return fail([{ code: 'incomplete', message: 'Draw a path with at least two points.' }]);
+    const simplified = input.mode === 'connect'
+      ? raw.map((p) => ({ x: p.x, y: 0, z: p.z })).filter((p, i, arr) => i === 0 || dist2D(p, arr[i - 1]) > 0.55)
+      : simplifyPolyline(raw.map((p) => ({ x: p.x, y: 0, z: p.z })), 2.2);
+    // Auto-connector paths are already collision/terrain optimized and corner-filleted;
+    // a second Chaikin pass could cut back into an obstacle.
+    const smoothed = input.mode === 'connect' ? simplified : chaikin(simplified, 2);
     const sa = snapEndpoint(g, t, raw[0], input.elevation, flags);
     const sb = snapEndpoint(g, t, raw[raw.length - 1], input.elevation, flags);
     smoothed[0] = { x: sa.x, y: sa.y, z: sa.z };
     smoothed[smoothed.length - 1] = { x: sb.x, y: sb.y, z: sb.z };
-    add(smoothed, sa, sb);
+    const rampA = input.mode === 'connect' && def.highwayOnly && snapNeedsHighwayRamp(g, sa);
+    const rampB = input.mode === 'connect' && def.highwayOnly && snapNeedsHighwayRamp(g, sb);
+    if (rampA || rampB) {
+      const total = smoothed.slice(1).reduce((sum, p, i) => sum + dist2D(smoothed[i], p), 0);
+      const cutA = rampA ? Math.min(64, total * 0.27) : 0;
+      const cutB = rampB ? Math.max(cutA + 36, total - Math.min(64, total * 0.27)) : total;
+      if (cutB - cutA < 32) {
+        builder.errors.push({ code: 'ramp_too_short', message: 'At least 100m is needed for automatic highway ramps at both ends.', x: sa.x, z: sa.z });
+      } else {
+        const pA = sliceFlatPath(smoothed, cutA, cutA)[0];
+        const pB = sliceFlatPath(smoothed, cutB, cutB)[0];
+        const anchorA: SnapTarget = { kind: 'free', ...pA };
+        const anchorB: SnapTarget = { kind: 'free', ...pB };
+        if (rampA) add(sliceFlatPath(smoothed, 0, cutA), sa, anchorA, undefined, 'ramp');
+        add(sliceFlatPath(smoothed, cutA, cutB), rampA ? anchorA : sa, rampB ? anchorB : sb);
+        if (rampB) add(sliceFlatPath(smoothed, cutB, total), anchorB, sb, undefined, 'ramp');
+      }
+    } else add(smoothed, sa, sb);
   } else if (input.mode === 'parallel') {
     if (!input.start || !input.end) return fail([{ code: 'incomplete', message: 'Parallel tool needs start and end of the primary road.' }]);
     const sa = snapEndpoint(g, t, input.start, input.elevation, flags);

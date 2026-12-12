@@ -171,7 +171,7 @@ describe('hashing and ledger', () => {
 });
 
 describe('data catalog invariants', () => {
-  it('has unique IDs, valid road classes and 16 info overlays', () => {
+  it('has unique IDs, valid road classes and 24 info overlays', () => {
     const ids = new Set<string>();
     for (const b of Object.values(BUILDING_DEFS)) {
       expect(ids.has(b.id)).toBe(false);
@@ -189,7 +189,7 @@ describe('data catalog invariants', () => {
       expect(r.oneWay ? r.lanesBack : 1).toBeGreaterThanOrEqual(0);
     }
     expect(Object.keys(ZONE_DEFS).length).toBeGreaterThanOrEqual(8);
-    expect(INFO_OVERLAYS.length).toBe(16);
+    expect(INFO_OVERLAYS.length).toBe(24);
     expect(Object.keys(MAP_DEFS).length).toBe(5);
     expect(Object.keys(MODE_CONFIGS).length).toBe(5);
     expect(MILESTONES.length).toBeGreaterThanOrEqual(6);

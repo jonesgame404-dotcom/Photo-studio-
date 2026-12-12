@@ -27,7 +27,8 @@
     "apk:serve": "node scripts/serve-apk.mjs",
     "check:compat": "node scripts/check-web-compat.mjs",
     "test:assets3d": "node tests/e2e/assets3d-smoke.mjs",
-    "test:realism": "node tests/e2e/realism-smoke.mjs"
+    "test:realism": "node tests/e2e/realism-smoke.mjs",
+    "test:master-tools": "node tests/e2e/master-tools-smoke.mjs"
   },
   "dependencies": {
     "3d-tiles-renderer": "^0.5.4",

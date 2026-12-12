@@ -29,6 +29,7 @@ export interface InputCallbacks {
   onTap(info: TapInfo): void;
   onSecondaryTap(info: TapInfo): void;
   onDoubleTap(info: TapInfo): void;
+  onLongPress?(info: TapInfo): void;
   onHover(p: ScreenPoint | null): void;
   onStrokeStart(info: StrokeInfo): void;
   onStrokeMove(info: StrokeInfo): void;
@@ -69,12 +70,13 @@ interface TrackedPointer {
   ctrlKey: boolean;
 }
 
-type Gesture = 'none' | 'pending' | 'stroke' | 'pan' | 'rotate' | 'pinch' | 'pinch-ended-wait';
+type Gesture = 'none' | 'longpress' | 'pending' | 'stroke' | 'pan' | 'rotate' | 'pinch' | 'pinch-ended-wait';
 
 const TAP_SLOP_PX = 9;
 const TAP_MAX_MS = 500;
 const DOUBLE_TAP_MS = 320;
 const DOUBLE_TAP_DIST = 26;
+const LONG_PRESS_MS = 480;
 
 /**
  * Unified mouse / touch / pen / keyboard router.
@@ -97,6 +99,7 @@ export class InputRouter {
   private keys = new Set<string>();
   private rotateKeyAccum = 0;
   private disposed = false;
+  private longPressTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     private element: HTMLElement,
@@ -135,6 +138,10 @@ export class InputRouter {
     void this.rotateKeyAccum;
   }
 
+  private clearLongPress(): void {
+    if (this.longPressTimer !== null) { clearTimeout(this.longPressTimer); this.longPressTimer = null; }
+  }
+
   private local(e: { clientX: number; clientY: number }): ScreenPoint {
     const r = this.element.getBoundingClientRect();
     return { x: e.clientX - r.left, y: e.clientY - r.top };
@@ -154,6 +161,7 @@ export class InputRouter {
     });
 
     if (this.pointers.size >= 2) {
+      this.clearLongPress();
       if (this.gesture === 'stroke') this.cb.onStrokeCancel();
       this.gesture = 'pinch';
       this.initPinch();
@@ -162,6 +170,17 @@ export class InputRouter {
     }
 
     this.gesture = 'pending';
+    if (e.pointerType !== 'mouse' && e.button === 0 && this.cb.onLongPress) {
+      this.clearLongPress();
+      this.longPressTimer = setTimeout(() => {
+        this.longPressTimer = null;
+        if (this.disposed || this.gesture !== 'pending' || this.pointers.size !== 1 || this.cb.isModalOpen()) return;
+        const t = this.pointers.get(e.pointerId);
+        if (!t) return;
+        this.gesture = 'longpress';
+        this.cb.onLongPress!({ x: t.x, y: t.y, button: 0, pointerType: t.pointerType, shiftKey: t.shiftKey, altKey: t.altKey, ctrlKey: t.ctrlKey, doubleTap: false });
+      }, LONG_PRESS_MS);
+    }
     if (e.pointerType === 'mouse' && e.button === 2) this.gesture = 'rotate';
     else if (e.pointerType === 'mouse' && e.button === 1) { this.gesture = 'pan'; e.preventDefault(); }
   };
@@ -192,6 +211,7 @@ export class InputRouter {
         if (t.pointerType === 'mouse') this.cb.onHover(p);
         return;
       }
+      this.clearLongPress();
       const altPan = t.altKey || t.ctrlKey;
       if (this.cb.dragIntent() === 'tool' && !altPan && t.button === 0) {
         this.gesture = 'stroke';
@@ -215,6 +235,7 @@ export class InputRouter {
     if (!t) return;
     const p = this.local(e);
     const wasGesture = this.gesture;
+    this.clearLongPress();
     this.pointers.delete(e.pointerId);
     try { this.element.releasePointerCapture(e.pointerId); } catch { /* noop */ }
 
@@ -257,6 +278,7 @@ export class InputRouter {
   };
 
   private onPointerCancel = (e: PointerEvent): void => {
+    this.clearLongPress();
     if (this.gesture === 'stroke') this.cb.onStrokeCancel();
     this.pointers.delete(e.pointerId);
     if (this.pointers.size === 0) this.gesture = 'none';
@@ -356,6 +378,7 @@ export class InputRouter {
 
   private onKeyUp = (e: KeyboardEvent): void => { this.keys.delete(e.code); };
   private onBlur = (): void => {
+    this.clearLongPress();
     this.keys.clear();
     if (this.gesture === 'stroke') this.cb.onStrokeCancel();
     this.pointers.clear();
@@ -369,6 +392,7 @@ export class InputRouter {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.clearLongPress();
     const el = this.element;
     el.removeEventListener('pointerdown', this.onPointerDown);
     el.removeEventListener('pointermove', this.onPointerMove);

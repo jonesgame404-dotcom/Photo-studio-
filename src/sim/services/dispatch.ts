@@ -1,4 +1,4 @@
-import type { Id, VehicleKind } from '../core/types';
+import type { Id, ServiceDepartment, VehicleKind } from '../core/types';
 import { clamp } from '../core/math';
 import { getBuildingDef } from '../config/catalog';
 import { isOperational } from '../utilities/network';
@@ -43,6 +43,7 @@ export interface ServiceHostDeps {
   disasters: DisasterSystem;
   population: PopulationSystem;
   alloc: () => Id;
+  budgetFor?: (b: BuildingInstance, dept: ServiceDepartment) => number;
 }
 
 const TRUCK_CAPACITY_KG = 9000;
@@ -221,8 +222,8 @@ export class ServiceDispatcher implements EmergencyHost {
       if (!fleet) continue;
       const def = getBuildingDef(fleet.defId);
       const dept = def.department ?? 'gov';
-      const budgetScale = clamp((serviceBudgets[dept] ?? 100) / 100, 0.3, 1.25);
-      const maxOut = Math.max(1, Math.floor(def.fleetSize * budgetScale));
+      const budgetScale = clamp((this.deps.budgetFor?.(fleet, dept) ?? serviceBudgets[dept] ?? 100) / 100, 0, 1.25);
+      const maxOut = Math.floor(def.fleetSize * budgetScale);
       const busy = busyByFacility.get(fleet.id) ?? 0;
       if (busy >= maxOut) continue;
 
@@ -485,7 +486,8 @@ export class ServiceDispatcher implements EmergencyHost {
       if (def.powerKw < -4 && !f.powered) continue;
       if (kind === 'waste' && def.wasteStoreTonnes > 0 && (f.wasteKg ?? 0) / 1000 >= def.wasteStoreTonnes * 0.98) continue;
       if (busy && budgets) {
-        const bud = clamp((budgets[def.department ?? 'gov'] ?? 100) / 100, 0.3, 1.25);
+        const bud = clamp((this.deps.budgetFor?.(f, def.department ?? 'gov') ?? budgets[def.department ?? 'gov'] ?? 100) / 100, 0, 1.25);
+        if (bud <= 0.01) continue;
         const maxOut = Math.max(1, Math.floor(def.fleetSize * bud));
         if ((busy.get(f.id) ?? 0) >= maxOut) continue;
       }

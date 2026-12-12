@@ -523,11 +523,17 @@ export class TransitSystem {
     deliver: (ids: Id[], buildingId: Id, tick: number, mode: string) => void,
   ): number {
     if (stopId === -1) {
-      // Regional gateway: everyone bound outside alights here; returning riders board at terminal next leg.
-      if (onboard.length) {
-        deliver(onboard.map((p) => p.citizenId), onboard[0].destBuilding, tick, line.mode);
-        line.totalAlightings += onboard.length;
-        onboard.length = 0;
+      // A regional gateway is a through/turnaround point, NOT a city destination.
+      // Only genuine external trips (destBuilding === -1) terminate here, each to its own
+      // recorded destination. City-bound riders stay onboard and alight at their real stop;
+      // riders whose destination was demolished alight via the normal !dest branch at the
+      // next physical stop. Previously every rider was teleported to onboard[0].destBuilding.
+      for (let i = onboard.length - 1; i >= 0; i--) {
+        const p = onboard[i];
+        if (p.destBuilding !== -1) continue;
+        onboard.splice(i, 1);
+        line.totalAlightings++;
+        deliver([p.citizenId], p.destBuilding, tick, line.mode);
       }
       return 0;
     }

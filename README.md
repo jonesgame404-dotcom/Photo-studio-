@@ -39,14 +39,16 @@ Everything runs locally. Saves live in your browser's IndexedDB; nothing leaves 
 
 ## Gameplay overview
 
-- **Maps & terrain** — seeded procedural maps (`plains`, `river`, `coast`, …) on a **1,152 m × 1,152 m** grid (288 × 288 cells @ 4 m), split into **9 × 9 unlockable chunks**. Terrain sculpting, elevation-aware roads (`-1 | 0 | 1 | 2` → `-8 / 0 / +6 / +12 m`), water & shoreline rules.
-- **Roads** — straight, curved, freeform, grid and parallel tools; multiple road classes; one-way & lane masks; sidewalks, bike/bus lanes, trees & lighting add-ons; junction splitting/merging; exact-cost previews with undo/redo.
-- **Zoning & growth** — residential (low/med/high), commercial, industrial, office, mixed & specialty zoning; district painting; demand-driven growables (Level 1–3) gated by road frontage, power, water, land value and milestones.
+- **Maps & terrain** — seeded procedural maps (`plains`, `river`, `coast`, …) on a **1,152 m × 1,152 m** grid (288 × 288 cells @ 4 m), split into **9 × 9 unlockable chunks**. Terrain sculpting (raise/lower/smooth/**Gaussian soften**/level/**flatten plateau**/hill/mountain/water/**lake basin**/river/beach with **smooth / linear / constant falloff** and optional explicit target elevation), elevation-aware roads (`-1 | 0 | 1 | 2` → `-8 / 0 / +6 / +12 m`), water & shoreline rules.
+- **Roads** — straight, curved, freeform, grid, parallel, **connect (obstacle-aware A→B)**, upgrade, **replace** and elevation tools; 13 road classes; one-way & lane masks; configurable grade ceiling; sidewalks, bike/bus lanes, trees & lighting add-ons; junction splitting/merging; exact-cost previews with undo/redo.
+- **A→B Connection Studio** — tap A then B, or drag A→B, for roads, highways (automatic street ramps), pedestrian/cycle paths, elevated bridges, tunnels, water/sewage pipes, power lines, passenger/cargo rail, metro tunnels and ship channels. A shared planner snaps endpoints, routes A\* around exact 3D building OBBs with continuous diagonal clearance sampling, fillets corners, and hands geometry back to the authoritative road/infra validators. The ghost shows length, cost, max slope, elevation range, bridge/tunnel split, junction count and estimated travel time, and **nothing commits until Confirm** (`Enter` / double-tap confirms, `Esc` cancels).
+- **Building editing & history** — inspector **Move**, **Duplicate**, **Copy/Paste** (`Ctrl/⌘+C` / `Ctrl/⌘+V`) and compatible **Replace** run through undoable `BuildingPatch` commands that preserve building IDs; touch **long-press** selects objects; marquee bulldoze demolishes buildings + roads + infrastructure as **one atomic undoable bundle**; a **Construction History** drawer lists applied/undone commands.
+- **Zoning & growth** — residential (low/med/high), commercial, industrial, office, mixed & specialty zoning; district painting, **undoable district rename/specialization/local-tax/delete commands**, deterministic natural resource fields (fertility/ore/oil/forest/water) driving specialized industry; demand-driven growables (Level 1–3) gated by road frontage, power, water, land value and milestones.
 - **Utilities & services** — power generation & distribution (local road grid + substations + power lines), water pumps/towers/pipes, sewage outfalls & treatment, waste, clinics, schools, police, fire, parks, telecom. Service coverage radii, budgets, and dispatched service vehicles.
-- **Traffic & transit** — deterministic **lane-level A\*** with per-tick expansion budgets, congestion-aware rerouting, traffic signals, emergency preemption, stuck-vehicle watchdog, curb access remapping on road edits, and stop-based transit lines with terminus turnarounds.
+- **Traffic & transit** — deterministic **lane-level A\*** with per-tick expansion budgets, congestion-aware rerouting, traffic signals, emergency preemption, stuck-vehicle watchdog, curb access remapping on road edits, stop-based transit lines with terminus turnarounds, safe regional-gateway pass-through, rider recovery on line deletion and guided-rider requeue after save/load; resource-scaled goods production with physical freight-truck deliveries and leak-free origin/destination reservations.
 - **Economy & progression** — treasury in integer cents, per-class tax rates, per-department service budgets, monthly ledger & reports, milestones, and resilience loans.
 - **Weather, time & disasters** — day/night cycle, seasons & snow, cloud/fog/precipitation; fires, accidents, floods, storms, tornadoes & earthquakes (`off / low / normal / high` frequency, plus manual triggers), building damage → repair / rubble → demolition.
-- **17 data overlays** (power, water, traffic, transit, population, education, health, crime, fire, air/soil, noise, land value, jobs, happiness, density, zones, …) with neutral daylight analytical lighting, plus underground utilities, zone-cell and chunk-grid views.
+- **24 data overlays** (power, water, traffic, transit, population, education, health, crime, fire, air/soil, noise, land value, jobs, happiness, density, zones, …) with neutral daylight analytical lighting, plus underground utilities, zone-cell and chunk-grid views.
 - **Persistence** — 3 manual slots, quicksave, 2 rotating autosaves, and portable **`.cbpsave`** export/import (gzip + base64 envelope with SHA-256 integrity & schema versioning).
 - **Resilience** — automatic pause + banner on WebGL context loss and clean GPU-resource recovery on restore; adaptive render scale to hold frame rate; hidden-tab/background autosave; unread-alert preservation across background UI refreshes.
 
@@ -57,7 +59,9 @@ Everything runs locally. Saves live in your browser's IndexedDB; nothing leaves 
 | Left drag (empty ground / Inspect) | Pan camera |
 | Mouse wheel / right drag | Zoom / orbit |
 | Two-finger pinch & twist | Zoom & rotate (cancels any active road chain without committing) |
-| Left click / drag with a tool | Preview & paint / place; `Enter` finishes a road chain |
+| Left click / drag with a tool | Preview & paint / place; `Enter` finishes a road chain or confirms an A→B / Move preview |
+| Touch long-press | Select the object under your finger and open its inspector |
+| `Ctrl/⌘+C` / `Ctrl/⌘+V` | Copy selected building / place a validated duplicate |
 | `Esc` / Android **Back** | Cancel chain → disaster aim → tool → drawer → selection → palette → cinematic → Pause |
 | `Space` | Pause / resume |
 | `1` `2` `3` `4` | Pause, 1×, 3×, 8× speed |
@@ -85,12 +89,13 @@ Keyboard shortcuts are ignored while typing in text fields.
 | --- | --- |
 | `npm run dev` / `npm run build` / `npm run preview` | Vite dev server / production build / preview |
 | `npm run typecheck` | Strict TypeScript check (`src/` + `tests/`) |
-| `npm test` | Fast unit + regression suites (9 files, 79 tests) |
+| `npm test` | Fast unit + regression suites (13 files, 119 tests) |
 | `npm run test:soak` | Multi-map deterministic soak (`CBP_SOAK_TICKS=1500` default; plains, river, coast) |
 | `npm run bench` | Simulation tick & tool-preview latency benchmark → `test-results/perf-bench.json` (`CBP_BENCH_REPORT_ONLY=1` disables timing floors on shared CI) |
 | `npm run chromium:check` | Verifies headless Chromium + WebGL2 (ANGLE/SwiftShader) availability |
-| `npm run test:e2e` | Builds `dist/` and runs the 13-step Playwright browser E2E (screenshots + `e2e-report.json`) |
-| `npm run verify` | `typecheck` → unit tests → `build` → `test:e2e` |
+| `npm run test:e2e` | Builds `dist/` and runs the 15-step Playwright browser E2E (screenshots + `e2e-report.json`) |
+| `npm run test:master-tools` | Runs the 7-step A→B Connect / terrain / Move / long-press / History browser smoke against `CBP_E2E_URL` (default `http://127.0.0.1:5173`) |
+| `npm run verify` | `typecheck` → unit tests → `build` → `test:e2e` → Asset Studio/OGC → realism smoke |
 | `npm run android:toolchain` | Fetches & SHA-256-verifies the pinned CLI Android toolchain into `.cache/android-toolchain` |
 | `npm run android:assets` | Builds the web app and stages offline assets into `android/app/build/assets` |
 | `npm run android:apk` | Full debug APK build (web build + Java + DEX + pack + sign + verify) → `dist-apk/` |
@@ -173,14 +178,17 @@ Measured in the development sandbox (Linux x86-64, Node 22, headless Chromium **
 | Layer | Result |
 | --- | --- |
 | TypeScript | `tsc --noEmit` clean across `src/` and `tests/` |
-| Unit + regression | **83 / 83 passing** (10 Vitest files), including save/load parity, transit terminus flips, month-close ledger, live-traffic undo/redo routing |
+| Unit + regression | **119 / 119 passing** (13 Vitest files), including save/load parity, A→B obstacle detours & highway ramps, plateau/lake terrain, district undo, goods freight, building edit identity, atomic marquee undo, touch long-press, transit gateway/line-delete/load rider integrity and water T-junction topology |
 | Deterministic soak | **3 maps × 1,500 ticks** (plains, river, coast): twin-run digest parity, disasters + mid-run edits/undo/redo, export→import→continue twin parity, integrity & vehicle-pool bounds — all passing |
 | Performance bench | ~**350 ticks/sec** on a populated town (p50 ≈ 2.7 ms, p99 ≈ 4.7 ms per tick), ~3,250 road previews/sec — recorded in `test-results/perf-bench.json` (hardware-dependent, not a guarantee) |
-| Browser E2E | **15 / 15 steps passing** against the production `dist/` build: menu/button audit, new-city dialog, speed keys, mouse road chain + exact-cent undo/redo, touch pinch/twist, city growth, inspector repair & upgrade, all 17 overlays, unread alerts, save/rename/export/reload/import/tamper-reject, WebGL context loss & restore, phone landscape & portrait — **0 console errors, 0 page errors, 0 WebGL warnings** |
-| Android debug APK | **56 checks PASS (`--deep`)** — ECJ compile, DEX, `aapt2` badging, v1+v2+v3 signatures, AOSP v2/v3 digests, OpenSSL CMS, **official Google `apksigner verify`**, androguard deep DEX disassembly, `apktool` resource/manifest decode, `dist/` asset parity, reproducible SHA-256; verifier self-test rejects flipped JS bytes and corrupted signing blocks |
+| Browser E2E | **15 / 15 steps passing** against the production `dist/` build: menu/button audit, new-city dialog, speed keys, mouse road chain + exact-cent undo/redo, touch pinch/twist, city growth, inspector repair & upgrade, all 24 overlays, unread alerts, save/rename/export/reload/import/tamper-reject, WebGL context loss & restore, phone landscape & portrait — **0 console errors, 0 page errors, 0 WebGL warnings** |
+| Master-tool browser smoke | **7 / 7 steps passing** (`tests/e2e/master-tools-smoke.mjs`): drag & tap A→B review-before-commit, real obstacle detour + `Esc` no-spend cancel, terrain falloff/target controls, inspector Move with ID preservation, touch long-press selection, Construction History audit — 0 console/page errors |
+| Android debug APK (`v0.1.3-debug`, predates this update) | **56 checks PASS (`--deep`)** — ECJ compile, DEX, `aapt2` badging, v1+v2+v3 signatures, AOSP v2/v3 digests, OpenSSL CMS, **official Google `apksigner verify`**, androguard deep DEX disassembly, `apktool` resource/manifest decode, `dist/` asset parity, reproducible SHA-256; verifier self-test rejects flipped JS bytes and corrupted signing blocks |
 
 **Not yet verified / known limits:**
 
+- **APK not yet rebuilt for this update.** The signed `v0.1.3-debug` APK predates the A→B Connection Studio, building editing and transit/goods fixes above; those are verified in browsers/unit tests only until a new APK is packaged.
+- **Remaining simulation depth:** transit is still single-line per trip (no timed multi-line transfer ticketing), and cargo-rail export / regional tourism economies are basic rather than full reservation marketplaces.
 - **No physical Android device run yet** (`physicalDeviceTested: false` in `dist-apk/build-report-debug.json`). WebView runtime, SAF flows, and touch feel should be validated on real hardware before a store release.
 - Signing and verification use **Google's official `apksigner.jar` (Build-Tools 34.0.0)** fetched via the pinned npm `@postar/apktool-node@0.3.4` tarball (`npm run android:toolchain`). The standalone `zipalign` binary is not installed; STORED-entry 4-byte alignment is instead enforced by `scripts/apk-pack.py` and asserted by the verifier.
 - Headless E2E uses **software rendering (SwiftShader)**, so its frame rates (≈17–33 fps under adaptive scale) are a CPU-rendering floor, not representative of real GPUs.

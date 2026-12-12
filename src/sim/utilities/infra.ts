@@ -7,7 +7,8 @@ import {
   type Vec2,
   type Vec3,
 } from '../core/types';
-import { clamp, polylineLengths, sampleHeightSafe } from './infraMath';
+import { clamp, polylineLengths, resampleVertical, sampleHeightSafe } from './infraMath';
+import type { CorridorChecker } from '../roads/graph';
 import { dollarsToCents } from '../config/catalog';
 import { isWorldUnlocked, sampleWaterDepth, type TerrainState } from '../world/terrain';
 
@@ -83,6 +84,7 @@ export class InfraManager {
     costMult = 1,
     aBuilding: Id = 0,
     bBuilding: Id = 0,
+    checker?: CorridorChecker,
   ): InfraPreview {
     const def = INFRA_DEFS[kind];
     const errors: ValidationIssue[] = [];
@@ -91,11 +93,46 @@ export class InfraManager {
     if (raw.length < 2) errors.push({ code: 'incomplete', message: `${def.name} needs at least two points.` });
     if (errors.length) return { ok: false, costCents: 0, refundCents: 0, lengthMeters: 0, errors, warnings, patch: null, line: null };
 
-    const pts: Vec3[] = raw.map((p) => {
+    // Densify long proposal spans so water, grade and clearance tests cannot skip obstacles.
+    const dense: Vec2[] = [];
+    for (let i = 0; i < raw.length - 1; i++) {
+      const a = raw[i], b = raw[i + 1];
+      const steps = Math.max(1, Math.min(64, Math.ceil(Math.hypot(b.x - a.x, b.z - a.z) / 9)));
+      for (let k = 0; k < steps; k++) {
+        const f = k / steps;
+        dense.push({ x: a.x + (b.x - a.x) * f, z: a.z + (b.z - a.z) * f });
+      }
+    }
+    if (raw.length) dense.push({ ...raw[raw.length - 1] });
+    const pts: Vec3[] = dense.map((p) => {
       const g = sampleHeightSafe(t, p.x, p.z);
-      const y = kind === 'power_line' ? g + 11 : kind === 'rail' ? g + (elevation > 0 ? ELEVATION_HEIGHT[elevation] : 0.35) : kind === 'ship_channel' ? t.seaLevel : g + (elevation < 0 ? ELEVATION_HEIGHT[elevation] : -2.2);
+      const wd = sampleWaterDepth(t, p.x, p.z);
+      const y = kind === 'power_line' ? g + 11
+        : kind === 'rail' ? g + (elevation !== 0 ? ELEVATION_HEIGHT[elevation] : 0.35)
+        : kind === 'ship_channel' ? (wd > 0 ? g + wd : t.seaLevel)
+        : g + (elevation < 0 ? ELEVATION_HEIGHT[elevation] : -2.2);
       return { x: p.x, y, z: p.z };
     });
+    if (kind === 'rail' && pts.length > 1) {
+      if (elevation !== 0) {
+        resampleVertical(pts[0].y, pts[pts.length - 1].y, pts);
+        for (let i = 1; i < pts.length - 1; i++) {
+          const g = sampleHeightSafe(t, pts[i].x, pts[i].z);
+          const wd = sampleWaterDepth(t, pts[i].x, pts[i].z);
+          pts[i].y = Math.max(pts[i].y, g + 0.4, wd > 0.25 ? g + wd + 3.5 : -Infinity);
+        }
+      } else {
+        // Relax ground track to the 4% railway engineering limit in both directions.
+        for (let i = 1; i < pts.length; i++) {
+          const run = Math.max(0.5, Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z));
+          pts[i].y = clamp(pts[i].y, pts[i - 1].y - run * 0.04, pts[i - 1].y + run * 0.04);
+        }
+        for (let i = pts.length - 2; i >= 0; i--) {
+          const run = Math.max(0.5, Math.hypot(pts[i].x - pts[i + 1].x, pts[i].z - pts[i + 1].z));
+          pts[i].y = clamp(pts[i].y, pts[i + 1].y - run * 0.04, pts[i + 1].y + run * 0.04);
+        }
+      }
+    }
     const cum = polylineLengths(pts);
     const length = cum[cum.length - 1];
     if (length < 6) errors.push({ code: 'too_short', message: `${def.name} is too short (${length.toFixed(1)}m).` });
@@ -109,6 +146,19 @@ export class InfraManager {
         break;
       }
       if (sampleWaterDepth(t, p.x, p.z) > 0.25) wetSamples++;
+    }
+    if (kind === 'rail') {
+      if (elevation === 0 && wetSamples > 0) errors.push({ code: 'rail_needs_bridge', message: 'Surface rail cannot cross water; choose an elevated rail/bridge profile.' });
+      let maxGrade = 0;
+      for (let i = 1; i < pts.length; i++) {
+        const run = Math.max(0.3, Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z));
+        maxGrade = Math.max(maxGrade, Math.abs(pts[i].y - pts[i - 1].y) / run);
+      }
+      if (maxGrade > 0.048) errors.push({ code: 'rail_grade', message: `Rail slope ${(maxGrade * 100).toFixed(1)}% exceeds the 4% engineering limit.` });
+    }
+    if (checker && (kind === 'rail' || kind === 'power_line' || kind === 'ship_channel')) {
+      const issue = checker(pts, kind === 'rail' ? 10 : kind === 'ship_channel' ? 18 : 3, kind === 'power_line' ? 2 : 4.5, [aBuilding, bBuilding]);
+      if (issue) errors.push(issue);
     }
     if (def.needsWater && wetSamples < Math.ceil(pts.length * 0.6)) {
       errors.push({ code: 'needs_water', message: 'Ship channels must be dredged mostly through water.' });

@@ -76,6 +76,8 @@ export type RoadToolMode =
   | 'freeform'
   | 'grid'
   | 'parallel'
+  | 'connect'
+  | 'replace'
   | 'roundabout'
   | 'upgrade'
   | 'elevation';
@@ -85,8 +87,12 @@ export type RoadClassId =
   | 'one_way'
   | 'four_lane'
   | 'six_lane'
+  | 'asymmetric'
+  | 'service'
+  | 'ped_street'
   | 'tram_avenue'
   | 'highway'
+  | 'highway_three'
   | 'ramp'
   | 'ped_path'
   | 'cycle_path';
@@ -247,16 +253,30 @@ export type OverlayId =
   | 'employment'
   | 'happiness'
   | 'density'
-  | 'zoning';
+  | 'zoning'
+  | 'roadNetwork'
+  | 'sewage'
+  | 'garbage'
+  | 'police'
+  | 'groundwater'
+  | 'resources'
+  | 'tourism'
+  | 'economy';
+
+export type BrushFalloff = 'smooth' | 'linear' | 'constant';
+export type IndustrySpecialization = 'none' | 'agriculture' | 'forestry' | 'ore' | 'oil' | 'tourism';
 
 export type TerrainToolId =
   | 'raise'
   | 'lower'
   | 'smooth'
   | 'level'
+  | 'flatten'
+  | 'soften'
   | 'hill'
   | 'mountain'
   | 'water'
+  | 'lake'
   | 'river'
   | 'beach'
   | 'trees'

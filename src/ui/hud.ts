@@ -28,6 +28,7 @@ import type { UiSettings } from '../persistence/saves';
 import { esc, icon } from './icons';
 import { Minimap } from './minimap';
 import type { CityRenderer } from '../render/cityRenderer';
+import type { ConnectionKind, ConnectionRouteStyle } from '../sim/world/connectionPlanner';
 
 export type PaletteId = 'none' | ToolGroup | 'overlays' | 'models';
 
@@ -48,6 +49,7 @@ interface ToastItem {
 const RAIL: Array<{ id: PaletteId; icon: string; label: string; key?: string }> = [
   { id: 'inspect', icon: 'inspect', label: 'Inspect' },
   { id: 'roads', icon: 'roads', label: 'Roads' },
+  { id: 'connect', icon: 'infra', label: 'A→B Connect' },
   { id: 'zones', icon: 'zones', label: 'Zoning' },
   { id: 'buildings', icon: 'build', label: 'Build' },
   { id: 'models', icon: 'areas', label: '3D Assets' },
@@ -64,6 +66,7 @@ const MGMT: Array<{ id: string; icon: string; label: string }> = [
   { id: 'drawer:progress', icon: 'chart', label: 'Goals' },
   { id: 'drawer:districts', icon: 'map', label: 'Districts' },
   { id: 'drawer:disasters', icon: 'warning', label: 'Disasters' },
+  { id: 'drawer:history', icon: 'undo', label: 'History' },
 ];
 
 const BUILD_CATS: Array<{ id: BuildingCategory | 'all'; label: string }> = [
@@ -84,8 +87,8 @@ const BUILD_CATS: Array<{ id: BuildingCategory | 'all'; label: string }> = [
 ];
 
 const TERRAIN_GROUPS: Array<{ label: string; tools: Array<[TerrainToolId, string]> }> = [
-  { label: 'Shape', tools: [['raise', 'Raise'], ['lower', 'Lower'], ['smooth', 'Smooth'], ['level', 'Level'], ['hill', 'Hill'], ['mountain', 'Mountain']] },
-  { label: 'Water & coast', tools: [['water', 'Water'], ['river', 'River'], ['beach', 'Beach']] },
+  { label: 'Shape', tools: [['raise', 'Raise'], ['lower', 'Lower'], ['smooth', 'Smooth'], ['soften', 'Soften'], ['level', 'Level'], ['flatten', 'Flatten'], ['hill', 'Hill'], ['mountain', 'Mountain']] },
+  { label: 'Water & coast', tools: [['water', 'Water'], ['lake', 'Lake basin'], ['river', 'River'], ['beach', 'Beach']] },
   { label: 'Vegetation', tools: [['trees', 'Trees'], ['forest', 'Forest'], ['rocks', 'Rocks'], ['clear_veg', 'Clear veg.']] },
   { label: 'Surface paint', tools: [['paint_grass', 'Grass'], ['paint_soil', 'Soil'], ['paint_rock', 'Rock'], ['paint_sand', 'Sand']] },
 ];
@@ -359,7 +362,8 @@ export class Hud {
       s.parallelCount, s.parallelGap, s.gridRows, s.gridCols, s.roundaboutRadius,
       s.snap.snapNodes, s.snap.snapEdges, s.snap.angleSnap, s.snap.gridSnap,
       s.zone, s.zoneBrush, s.brushSize, s.districtId, s.buildingDefId, Math.round(s.buildingAngle * 10), s.snapBuildingToRoad,
-      s.infraKind, s.terrainTool, s.terrainRadius, Math.round(s.terrainStrength * 20), s.transitMode, s.transitLoop,
+      s.infraKind, s.terrainTool, s.terrainRadius, Math.round(s.terrainStrength * 20), s.terrainFalloff, s.terrainUseTarget, s.terrainTargetHeight,
+      s.connectionKind, s.connectionStyle, s.connectionAvoidWater, s.maxGradePct, t.pendingConnection ? `${t.pendingConnection.preview.ok}:${t.pendingConnection.preview.costCents}` : '', s.transitMode, s.transitLoop,
       this.buildCat, w.maxMilestone, w.activeOverlay, this.showGrid, this.showZones, this.undergroundXray,
       w.terrain.unlocked.join(''), Math.round(w.economy.balanceCents / 10000),
     ].join('|');
@@ -378,6 +382,7 @@ export class Hud {
     }
     this.paletteEl.classList.remove('collapsed');
     if (this.palette === 'roads') body = this.roadsPalette(w);
+    else if (this.palette === 'connect') body = this.connectionPalette(w);
     else if (this.palette === 'zones') body = this.zonesPalette(w);
     else if (this.palette === 'buildings') body = this.buildPalette(w);
     else if (this.palette === 'infra') body = this.infraPalette(w);
@@ -404,6 +409,7 @@ export class Hud {
   private paletteTitle(): string {
     switch (this.palette) {
       case 'roads': return 'Roads & Junctions';
+      case 'connect': return 'A→B Connection Studio';
       case 'zones': return 'Zoning & Demand';
       case 'buildings': return 'City Services & Ploppables';
       case 'infra': return 'Utility & Rail Networks';
@@ -438,7 +444,7 @@ export class Hud {
     const s = this.cb.tools().state;
     const modes: Array<[RoadToolMode | 'demolish', string]> = [
       ['straight', 'Straight'], ['curved', 'Curved'], ['freeform', 'Freeform'], ['grid', 'Grid'],
-      ['parallel', 'Parallel'], ['roundabout', 'Roundabout'], ['upgrade', 'Upgrade'], ['elevation', 'Elevation'], ['demolish', 'Demolish'],
+      ['parallel', 'Parallel'], ['roundabout', 'Roundabout'], ['upgrade', 'Upgrade'], ['replace', 'Replace'], ['elevation', 'Elevation'], ['demolish', 'Demolish'],
     ];
     const roads = Object.values(ROAD_DEFS).map((d) => {
       const locked = this.lockMs(w, d.milestone);
@@ -469,10 +475,47 @@ export class Hud {
         const locked = m === 'roundabout' && this.lockMs(w, 3);
         return `<button class="chip-toggle ${active ? 'on' : ''}" data-act="road-mode:${m}" ${locked ? 'disabled title="Roundabouts unlock at Town (MS3)"' : ''}>${label}</button>`;
       }).join('')}</div>
+      <button class="btn sm primary wide" data-act="pal:connect">${icon('infra', 14)} Obstacle-aware A→B auto connector</button>
       ${this.elevRow(w)}
+      <label class="range-row">Max slope <b id="road-grade-out">${s.maxGradePct}%</b><input type="range" min="4" max="20" step="1" value="${s.maxGradePct}" data-hinput="road-grade" data-live-out="road-grade-out" data-suffix="%"/></label>
       <div class="stepper-row"><span>Snap</span><div class="seg-mini">${snaps.map(([k, lb]) => `<button class="${s.snap[k] ? 'active' : ''}" data-act="snap:${k}" aria-pressed="${s.snap[k]}">${lb}</button>`).join('')}</div></div>
       ${extra}
       <div class="asset-grid">${roads}</div>`;
+  }
+
+  private connectionPalette(w: GameWorld): string {
+    const t = this.cb.tools();
+    const s = t.state;
+    const modes: Array<[ConnectionKind, string, string, number]> = [
+      ['road', 'Road', 'Auto intersections & building/curb snaps', 0],
+      ['highway', 'Highway', 'Automatic street ramps; no at-grade street crossings', 2],
+      ['pedestrian', 'Walk path', 'Genuine pedestrian lane graph', 0],
+      ['bicycle', 'Bike path', 'Dedicated cycle lane graph', 1],
+      ['bridge', 'Elevated bridge', 'Vertical clearance + graded approaches', 1],
+      ['tunnel', 'Road tunnel', 'Underground 3D clearance', 2],
+      ['water_pipe', 'Water + sewage', 'Snaps pumps, treatment & existing pipes', 0],
+      ['power_line', 'Electricity', 'Plants → substations → lines → consumers', 1],
+      ['rail', 'Passenger / cargo rail', 'Continuous track & 4% grade limit', 2],
+      ['metro_tunnel', 'Metro tunnel', 'Connect real metro stations underground', 3],
+      ['ship_channel', 'Ship channel', 'Navigable-water route for ferries/ships', 1],
+    ];
+    const styles: Array<[ConnectionRouteStyle, string]> = [['shortest', 'Auto shortest'], ['straight', 'Straight only'], ['curved', 'Curved']];
+    const customRoad = s.connectionKind === 'road' || s.connectionKind === 'bridge' || s.connectionKind === 'tunnel';
+    const pending = t.pendingConnection;
+    const c = pending?.preview.connection;
+    const review = pending ? `<div class="notice ${pending.preview.ok && pending.preview.affordable ? '' : 'warn'} connection-review">
+      <strong>${pending.preview.ok ? 'Route ready — nothing built yet' : 'Route needs adjustment'}</strong>
+      ${pending.preview.ok && c ? `<div class="stat-grid compact"><span>Length<b>${c.lengthMeters.toFixed(0)} m</b></span><span>Cost<b>${formatMoney(pending.preview.costCents)}</b></span><span>Max slope<b>${c.maxSlopePct.toFixed(1)}%</b></span><span>Elevation<b>${Math.abs(c.maxElevationM - c.minElevationM) < 0.5 ? `${c.minElevationM.toFixed(1)} m` : `${c.minElevationM.toFixed(1)}…${c.maxElevationM.toFixed(1)}m`}</b></span><span>Bridge / tunnel<b>${Math.round(c.bridgeMeters)} / ${Math.round(c.tunnelMeters)}m</b></span><span>Est. travel<b>${Math.round(c.estimatedTravelSeconds)}s</b></span></div>` : `<p>${esc(pending.preview.errors[0]?.message ?? 'Insufficient funds')}</p>`}
+      <div class="row gap-xs"><button class="btn sm primary grow" data-act="conn-confirm" title="${pending.preview.ok && pending.preview.affordable ? 'Commit this validated route' : esc(pending.preview.errors[0]?.message ?? 'Route is not affordable or valid')}" ${pending.preview.ok && pending.preview.affordable ? '' : 'disabled'}>${icon('finish', 14)} Confirm construction</button><button class="btn sm" data-act="conn-cancel">Cancel</button></div>
+    </div>` : '';
+    return `${review}
+      <div class="seg-mini wide-seg">${styles.map(([id, label]) => `<button class="${s.connectionStyle === id ? 'active' : ''}" data-act="conn-style:${id}">${label}</button>`).join('')}</div>
+      <div class="asset-grid connect-grid">${modes.map(([id, label, sub, ms]) => `<button class="asset-card ${s.connectionKind === id ? 'active' : ''}" data-act="conn-kind:${id}" ${this.lockMs(w, ms) ? `disabled title="Unlocks at milestone ${ms}"` : ''}><span class="asset-top"><strong>${label}</strong>${this.lockMs(w, ms) ? `<i class="lock-pill">MS${ms}</i>` : ''}</span><span class="asset-sub">${sub}</span></button>`).join('')}</div>
+      ${customRoad ? `<label class="select-row">Road class<select data-hchange="conn-road-class">${Object.values(ROAD_DEFS).filter((d) => !d.highwayOnly || d.id === 'highway').map((d) => `<option value="${d.id}" ${s.roadClass === d.id ? 'selected' : ''} ${d.milestone > w.maxMilestone ? 'disabled' : ''}>${esc(d.name)} · ${d.width}m</option>`).join('')}</select></label>` : ''}
+      ${s.connectionKind !== 'metro_tunnel' && s.connectionKind !== 'water_pipe' && s.connectionKind !== 'ship_channel' ? this.elevRow(w) : ''}
+      <label class="range-row">Grade ceiling <b id="conn-grade-out">${s.maxGradePct}%</b><input type="range" min="4" max="20" step="1" value="${s.maxGradePct}" data-hinput="conn-grade" data-live-out="conn-grade-out" data-suffix="%"/></label>
+      <div class="row gap-xs wrap"><button class="chip-toggle ${s.connectionAvoidWater ? 'on' : ''}" data-act="conn-avoid-water" aria-pressed="${s.connectionAvoidWater}">Avoid water crossings</button><button class="chip-toggle ${s.snap.snapEdges ? 'on' : ''}" data-act="snap:snapEdges">Network snap</button></div>
+      <div class="hint-text">Tap A then B, or drag A→B. Auto shortest routes around real 3D obstacles, validates terrain/clearance, and previews the exact patch before confirmation. Enter confirms · Esc cancels.</div>`;
   }
 
   private zonesPalette(w: GameWorld): string {
@@ -605,7 +648,10 @@ export class Hud {
       <div class="chip-grid">${g.tools.map(([id, lb]) => `<button class="chip-toggle ${s.kind === 'terrain' && s.terrainTool === id ? 'on' : ''}" data-act="terr-tool:${id}">${esc(lb)}</button>`).join('')}</div>`).join('') +
       `<label class="range-row">Radius <b id="tr-rad-out">${s.terrainRadius}m</b><input type="range" min="8" max="72" step="4" value="${s.terrainRadius}" data-hinput="terr-radius" data-live-out="tr-rad-out" data-suffix="m"/></label>
        <label class="range-row">Strength <b id="tr-str-out">${Math.round(s.terrainStrength * 100)}%</b><input type="range" min="0.1" max="1" step="0.05" value="${s.terrainStrength}" data-hinput="terr-strength" data-live-out="tr-str-out" data-pct="1"/></label>
-       <div class="hint-text">Level samples terrain height at stroke start. Paint grass requires bare soil first. Terraforming near roads/buildings is validated before committing.</div>`;
+       <div class="stepper-row"><span>Falloff</span><div class="seg-mini">${(['smooth', 'linear', 'constant'] as const).map((f) => `<button class="${s.terrainFalloff === f ? 'active' : ''}" data-act="terr-falloff:${f}">${f}</button>`).join('')}</div></div>
+       <button class="chip-toggle ${s.terrainUseTarget ? 'on' : ''}" data-act="terr-use-target" aria-pressed="${s.terrainUseTarget}">Use explicit target elevation</button>
+       <label class="range-row">Target <b id="terr-target-out">${s.terrainTargetHeight}m</b><input type="range" min="-12" max="70" step="1" value="${s.terrainTargetHeight}" data-hinput="terr-target" data-live-out="terr-target-out" data-suffix="m" ${s.terrainUseTarget ? '' : 'disabled'}/></label>
+       <div class="hint-text">Level/Flatten sample terrain height at stroke start unless an explicit target is enabled. Lake target sets water surface elevation. Paint grass requires bare soil first. Terraforming near roads/buildings is validated before committing.</div>`;
   }
 
   private areasPalette(w: GameWorld): string {
@@ -661,7 +707,7 @@ export class Hud {
     const t = this.cb.tools();
     const s = t.state;
     const hints = this.cb.settings().showHints;
-    const key = `${s.kind}|${s.label}|${t.statusLine}|${t.hasChain}|${hints}|${stats ? Math.round(stats.fps) : 0}|${stats ? Math.round(stats.autoScale * 100) : 0}|${this.cinematic}`;
+    const key = `${s.kind}|${s.label}|${t.statusLine}|${t.hasChain}|${t.pendingConnection ? `${t.pendingConnection.preview.ok}:${t.pendingConnection.preview.costCents}` : ''}|${hints}|${stats ? Math.round(stats.fps) : 0}|${stats ? Math.round(stats.autoScale * 100) : 0}|${this.cinematic}`;
     if (!force && key === this.lastStripKey) return;
     this.lastStripKey = key;
     const pv = t.preview;
@@ -672,7 +718,13 @@ export class Hud {
       buttons.push(`<button class="strip-btn" data-act="b-angle:-15" title="Rotate −15° (T)">−15°</button>`);
       buttons.push(`<button class="strip-btn" data-act="b-angle:15" title="Rotate +15° (R)">+15°</button>`);
     }
-    if (t.hasChain) {
+    if (t.buildingEditPending) {
+      buttons.push(`<button class="strip-btn primary" data-act="tool-finish" title="${bad ? 'Chosen lot is invalid or unaffordable' : 'Commit building edit'}" ${bad ? 'disabled' : ''}>${icon('finish', 14)} Confirm ${s.label.startsWith('Move') ? 'move' : 'duplicate'}</button>`);
+      buttons.push(`<button class="strip-btn" data-act="tool-cancel">Cancel</button>`);
+    } else if (t.pendingConnection) {
+      buttons.push(`<button class="strip-btn primary" data-act="conn-confirm" title="${bad ? 'Resolve route errors or insufficient funds first' : 'Commit this validated A→B route'}" ${bad ? 'disabled' : ''}>${icon('finish', 14)} Confirm A→B</button>`);
+      buttons.push(`<button class="strip-btn" data-act="conn-cancel">Cancel</button>`);
+    } else if (t.hasChain) {
       buttons.push(`<button class="strip-btn primary" data-act="tool-finish">${icon('finish', 14)} Finish</button>`);
       buttons.push(`<button class="strip-btn" data-act="tool-cancel">Cancel</button>`);
     } else if (s.kind !== 'inspect') {

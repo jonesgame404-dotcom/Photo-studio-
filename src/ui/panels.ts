@@ -16,7 +16,7 @@ import type { RenderStats } from '../render/cityRenderer';
 import { formatMoney } from '../app/tools';
 import { esc, icon } from './icons';
 
-export type DrawerTab = 'none' | 'economy' | 'progress' | 'districts' | 'transit' | 'disasters' | 'stats' | 'events';
+export type DrawerTab = 'none' | 'economy' | 'progress' | 'districts' | 'transit' | 'disasters' | 'stats' | 'events' | 'history';
 
 export interface PanelContext {
   world: GameWorld;
@@ -169,9 +169,16 @@ export class SidePanels {
     if (b.level < 3) {
       actions.push(`<button class="btn sm grow" data-pact="b-upgrade" ${up.ok ? '' : `disabled title="${esc(up.errors[0]?.message ?? 'Upgrade unavailable')}"`}>Upgrade to Lv.${b.level + 1} · ${formatMoney(up.costCents)}</button>`);
     }
+    actions.push(`<button class="btn sm" data-pact="b-move" title="Relocate while preserving building ID and links">${icon('target', 14)} Move</button>`);
+    actions.push(`<button class="btn sm" data-pact="b-copy" title="Copy building (Ctrl+C, then Ctrl+V)">Copy</button>`);
     if (canManage) {
       actions.push(`<button class="btn sm" data-pact="b-rot-ccw" title="Rotate −15°">${icon('rotate', 14)} −15°</button>`);
       actions.push(`<button class="btn sm" data-pact="b-rot-cw" title="Rotate +15°">+15°</button>`);
+      actions.push(`<button class="btn sm" data-pact="b-duplicate">Duplicate</button>`);
+      const replacements = Object.values(BUILDING_DEFS).filter((d) => d.id !== def.id && d.category === def.category && d.milestone <= w.maxMilestone && (!b.occupancy || d.residents >= b.occupancy));
+      if (replacements.length) {
+        actions.push(`<label class="inline-field grow">Replace with <select data-pchange="b-replace-def">${replacements.map((d) => `<option value="${d.id}">${esc(d.name)} · ${formatMoney(Math.max(150, d.cost - def.cost * 0.55) * 100)}</option>`).join('')}</select></label><button class="btn sm" data-pact="b-replace">Replace</button>`);
+      }
     }
     if (b.damage >= 35 || b.condition < 75) {
       const need = Math.max(b.damage, 100 - b.condition);
@@ -193,6 +200,8 @@ export class SidePanels {
           ${def.upkeep ? `<span>Upkeep</span><b>$${def.upkeep.toLocaleString()}/mo</b>` : ''}
           ${def.powerKw !== 0 ? `<span>Power</span><b>${def.powerKw > 0 ? `+${def.powerKw} kW output` : `${Math.abs(def.powerKw)} kW need`} · ${Math.round(b.powerRatio * 100)}%</b>` : ''}
           ${b.wasteKg > 0 || def.garbageKgDay ? `<span>Waste stored</span><b>${Math.round(b.wasteKg)} kg</b>` : ''}
+          ${b.goodsTonnes > 0.05 ? `<span>Goods stock</span><b>${b.goodsTonnes.toFixed(1)} t</b>` : ''}
+          ${b.visitors > 0 ? `<span>Visitors</span><b>${Math.round(b.visitors)}</b>` : ''}
         </div>
         ${bar('Happiness', b.happiness)}
         ${bar('Land value', b.landValue)}
@@ -317,7 +326,7 @@ export class SidePanels {
 
   private refreshDrawer(ctx: PanelContext, force: boolean): void {
     const w = ctx.world;
-    const key = `${this.tab}:${Math.floor(w.tick / 20)}:${w.economy.balanceCents}:${w.economy.history.length}:${w.zones.version}:${w.transit.lines.size}:${w.events.all().length}:${w.disasters.active.length}:${ctx.eventFilter}:${ctx.disasterAim ?? ''}`;
+    const key = `${this.tab}:${Math.floor(w.tick / 20)}:${w.economy.balanceCents}:${w.economy.history.length}:${w.zones.version}:${w.transit.lines.size}:${w.events.all().length}:${w.disasters.active.length}:${ctx.eventFilter}:${ctx.disasterAim ?? ''}:${w.history.redoable().length}`;
     if (!force && key === this.lastDrawerKey) return;
     if (!force && this.hasFocusedField(this.drawerEl)) return;
     this.lastDrawerKey = key;
@@ -329,6 +338,7 @@ export class SidePanels {
       disasters: 'Disasters & Resilience',
       stats: 'City Statistics',
       events: 'City Event Log',
+      history: 'Construction History',
     };
     const t = this.tab as Exclude<DrawerTab, 'none'>;
     let body = '';
@@ -339,12 +349,26 @@ export class SidePanels {
     else if (t === 'disasters') body = this.disastersHtml(ctx);
     else if (t === 'stats') body = this.statsHtml(ctx);
     else if (t === 'events') body = this.eventsHtml(ctx);
+    else if (t === 'history') body = this.historyHtml(w);
 
     this.drawerEl.innerHTML = `<header class="panel-head"><h3>${titles[t]}</h3>
       <button class="icon-btn" data-pact="close-drawer" aria-label="Close panel">${icon('close', 16)}</button></header>
       <div class="panel-body">${body}</div>`;
 
     if (t === 'stats') this.drawCharts(w);
+  }
+
+  private historyHtml(w: GameWorld): string {
+    const entries = w.constructionHistory();
+    const done = entries.filter((e) => !e.undone).length;
+    const canUndo = w.history.executed().length > 0;
+    const canRedo = w.history.redoable().length > 0;
+    return `<div class="row gap-xs" style="margin-bottom:8px">
+      <button class="btn sm grow" data-pact="hist-undo" title="${canUndo ? 'Undo the latest command' : 'No applied commands to undo'}" ${canUndo ? '' : 'disabled'}>${icon('undo', 14)} Undo</button>
+      <button class="btn sm grow" data-pact="hist-redo" title="${canRedo ? 'Redo the last undone command' : 'Nothing to redo'}" ${canRedo ? '' : 'disabled'}>${icon('rotate', 14)} Redo</button>
+    </div>
+    <div class="hint-text" style="margin-bottom:8px">${done} applied command${done === 1 ? '' : 's'} in the reversible session stack (latest first). Terrain, districts, A→B connections, edits and marquee demolition are all single atomic entries.</div>
+    <div class="chip-grid" style="gap:6px">${entries.length ? entries.slice(-60).reverse().map((e) => `<div class="event-row ${e.undone ? '' : 'success'}" style="${e.undone ? 'opacity:.6' : ''}"><strong>#${e.seq} ${esc(e.label)}${e.undone ? ' · undone' : ''}</strong><span class="muted">tick ${e.tick} · ${e.costCents ? `cost ${formatMoney(e.costCents)}` : e.refundCents ? `refund ${formatMoney(e.refundCents)}` : 'no cost'}</span></div>`).join('') : '<div class="hint-text">No construction commands yet.</div>'}</div>`;
   }
 
   private economyHtml(w: GameWorld): string {

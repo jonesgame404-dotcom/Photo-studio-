@@ -14,6 +14,7 @@ import {
   type TransitMode,
   type VehicleKind,
   type ZoneType,
+  type IndustrySpecialization,
 } from '../core/types';
 
 export const dollarsToCents = (d: number): number => Math.round(d * 100);
@@ -145,6 +146,34 @@ export const ROAD_DEFS: Record<RoadClassId, RoadDef> = {
     minRadius: 24,
     milestone: 2,
   },
+  asymmetric: {
+    id: 'asymmetric',
+    name: 'Asymmetric Avenue (3+1)',
+    description: 'Three lanes outbound and one inbound for tidal commuter corridors; direction follows A → B.',
+    width: 18, lanesFwd: 3, lanesBack: 1, oneWay: false, laneWidth: 3.3, speedKmh: 50,
+    costPerM: 105, upkeepPerMMonth: 1.9, laneCapacity: 950, allowedMask: VEH_MASK.ALL_ROAD,
+    allowsZoning: true, hasSidewalk: true, hasBikeLane: true, hasTram: false, highwayOnly: false,
+    noise: 17, minLength: 12, maxGrade: 0.11, minRadius: 18, milestone: 1,
+  },
+  service: {
+    id: 'service',
+    name: 'Service Road',
+    description: 'Narrow low-speed access lane for alleys, depots, utility sites and rear frontage.',
+    width: 8, lanesFwd: 1, lanesBack: 1, oneWay: false, laneWidth: 3.0, speedKmh: 30,
+    costPerM: 34, upkeepPerMMonth: 0.55, laneCapacity: 450, allowedMask: VEH_MASK.ALL_ROAD,
+    allowsZoning: false, hasSidewalk: false, hasBikeLane: false, hasTram: false, highwayOnly: false,
+    noise: 5, minLength: 6, maxGrade: 0.16, minRadius: 8, milestone: 0,
+  },
+  ped_street: {
+    id: 'ped_street',
+    name: 'Pedestrian Priority Street',
+    description: 'Shared 15 km/h street with walking, cycling, local access and service vehicles; through trucks banned.',
+    width: 10, lanesFwd: 1, lanesBack: 1, oneWay: false, laneWidth: 3.0, speedKmh: 15,
+    costPerM: 48, upkeepPerMMonth: 0.8, laneCapacity: 260,
+    allowedMask: VEH_MASK.ALL_ROAD | VEH_MASK.BIKE | VEH_MASK.PED,
+    allowsZoning: true, hasSidewalk: true, hasBikeLane: true, hasTram: false, highwayOnly: false,
+    noise: 2, minLength: 8, maxGrade: 0.14, minRadius: 8, milestone: 1,
+  },
   tram_avenue: {
     id: 'tram_avenue',
     name: 'Tram Avenue',
@@ -194,6 +223,16 @@ export const ROAD_DEFS: Record<RoadClassId, RoadDef> = {
     maxGrade: 0.07,
     minRadius: 45,
     milestone: 3,
+  },
+  highway_three: {
+    id: 'highway_three',
+    name: 'Six-Lane Motorway (3+3)',
+    description: 'High-capacity limited-access motorway. Connect to streets only with ramps.',
+    width: 32, lanesFwd: 3, lanesBack: 3, oneWay: false, laneWidth: 3.7, speedKmh: 110,
+    costPerM: 245, upkeepPerMMonth: 4.6, laneCapacity: 1750,
+    allowedMask: VEH_MASK.ALL_ROAD & ~VEH_MASK.BIKE & ~VEH_MASK.PED & ~VEH_MASK.TRAM,
+    allowsZoning: false, hasSidewalk: false, hasBikeLane: false, hasTram: false, highwayOnly: true,
+    noise: 38, minLength: 24, maxGrade: 0.065, minRadius: 55, milestone: 4,
   },
   ramp: {
     id: 'ramp',
@@ -385,6 +424,7 @@ export interface BuildingDef {
   education?: EducationLevel;
   transitModes: TransitMode[];
   parkingSpaces: number;
+  specialization?: IndustrySpecialization;
   needsShore: boolean;
   maxSlope: number; // max height range across footprint before retaining/fill surcharge fails
   requiresRoad: boolean;
@@ -671,6 +711,7 @@ const DEF_LIST: BuildingDef[] = [
     visual: v('mall', '#e3d9c6', '#8b959e', '#b8493d', 3, '#7fb2cb'),
   }),
   makeDef({
+    specialization: 'tourism',
     id: 'sp_hotel',
     name: 'City Hotel',
     category: 'growable',
@@ -696,6 +737,7 @@ const DEF_LIST: BuildingDef[] = [
     visual: v('tower', '#e7d6b8', '#6f5b49', '#c49a3a', 12, '#9cc6d9'),
   }),
   makeDef({
+    specialization: 'tourism',
     id: 'sp_entertainment',
     name: 'Entertainment Complex',
     category: 'growable',
@@ -850,6 +892,87 @@ const DEF_LIST: BuildingDef[] = [
     visual: v('factory', '#8f867b', '#474d54', '#a8502c', 3),
   }),
 
+  // ---- Resource-specialized industrial growables ----
+  makeDef({
+    id: 'ind_farm', name: 'Arable Farm & Greenhouses', category: 'growable', subcategory: 'Specialized agriculture',
+    description: 'Resource-specialized growable. Develops only in a matching district on sufficiently rich deposits; output scales with local resource richness.',
+    growableZone: ZONE.INDUSTRIAL, specialization: 'agriculture', growLevel: 1,
+    width: 38, depth: 32, height: 8, cost: 9500, buildTicks: 310,
+    jobs: [14, 5, 1, 0], taxClass: 'ind', baseTaxPerUnit: 24, powerKw: -4,
+    waterM3Day: -18, sewageM3Day: -17, garbageKgDay: 40,
+    pollution: 3, waterPollution: 2, noise: 5, fireRisk: 1.4, milestone: 1,
+    visual: v('warehouse', '#b9c99a', '#6f8753', '#e5d68a', 1),
+  }),
+  makeDef({
+    id: 'ind_food_processing', name: 'Food Processing Cooperative', category: 'growable', subcategory: 'Specialized agriculture',
+    description: 'Resource-specialized growable. Develops only in a matching district on sufficiently rich deposits; output scales with local resource richness.',
+    growableZone: ZONE.INDUSTRIAL, specialization: 'agriculture', growLevel: 2,
+    width: 34, depth: 30, height: 14, cost: 21000, buildTicks: 400,
+    jobs: [20, 12, 4, 1], taxClass: 'ind', baseTaxPerUnit: 34, powerKw: -38,
+    waterM3Day: -12, sewageM3Day: -11, garbageKgDay: 60,
+    pollution: 8, waterPollution: 4, noise: 15, fireRisk: 1.6, milestone: 2,
+    visual: v('factory', '#c6b994', '#78826b', '#c98445', 2),
+  }),
+  makeDef({
+    id: 'ind_logging_camp', name: 'Sustainable Logging Camp', category: 'growable', subcategory: 'Specialized forestry',
+    description: 'Resource-specialized growable. Develops only in a matching district on sufficiently rich deposits; output scales with local resource richness.',
+    growableZone: ZONE.INDUSTRIAL, specialization: 'forestry', growLevel: 1,
+    width: 32, depth: 26, height: 8, cost: 10500, buildTicks: 310,
+    jobs: [13, 5, 1, 0], taxClass: 'ind', baseTaxPerUnit: 25, powerKw: -8,
+    waterM3Day: -5, sewageM3Day: -4, garbageKgDay: 40,
+    pollution: 5, waterPollution: 2, noise: 12, fireRisk: 1.4, milestone: 1,
+    visual: v('warehouse', '#9c8768', '#62584a', '#5e8b57', 1),
+  }),
+  makeDef({
+    id: 'ind_sawmill', name: 'Timber Sawmill', category: 'growable', subcategory: 'Specialized forestry',
+    description: 'Resource-specialized growable. Develops only in a matching district on sufficiently rich deposits; output scales with local resource richness.',
+    growableZone: ZONE.INDUSTRIAL, specialization: 'forestry', growLevel: 2,
+    width: 36, depth: 30, height: 13, cost: 20000, buildTicks: 400,
+    jobs: [22, 10, 3, 1], taxClass: 'ind', baseTaxPerUnit: 33, powerKw: -42,
+    waterM3Day: -8, sewageM3Day: -7, garbageKgDay: 60,
+    pollution: 16, waterPollution: 5, noise: 25, fireRisk: 1.6, milestone: 2,
+    visual: v('factory', '#aa9475', '#5f6261', '#bd8a48', 2),
+  }),
+  makeDef({
+    id: 'ind_open_mine', name: 'Open-Cast Ore Mine', category: 'growable', subcategory: 'Specialized ore extraction',
+    description: 'Resource-specialized growable. Develops only in a matching district on sufficiently rich deposits; output scales with local resource richness.',
+    growableZone: ZONE.INDUSTRIAL, specialization: 'ore', growLevel: 1,
+    width: 42, depth: 36, height: 12, cost: 24000, buildTicks: 310,
+    jobs: [24, 10, 2, 0], taxClass: 'ind', baseTaxPerUnit: 36, powerKw: -48,
+    waterM3Day: -14, sewageM3Day: -13, garbageKgDay: 40,
+    pollution: 28, waterPollution: 16, noise: 32, fireRisk: 1.4, milestone: 1,
+    visual: v('plant', '#9b968c', '#5b5c5e', '#d19a48', 1),
+  }),
+  makeDef({
+    id: 'ind_smelter', name: 'Ore Smelting Works', category: 'growable', subcategory: 'Specialized ore extraction',
+    description: 'Resource-specialized growable. Develops only in a matching district on sufficiently rich deposits; output scales with local resource richness.',
+    growableZone: ZONE.INDUSTRIAL, specialization: 'ore', growLevel: 3,
+    width: 44, depth: 38, height: 28, cost: 46000, buildTicks: 490,
+    jobs: [34, 18, 7, 2], taxClass: 'ind', baseTaxPerUnit: 44, powerKw: -115,
+    waterM3Day: -18, sewageM3Day: -17, garbageKgDay: 80,
+    pollution: 48, waterPollution: 22, noise: 40, fireRisk: 1.8, milestone: 2,
+    visual: v('factory', '#8d8983', '#484d52', '#d27b3f', 3),
+  }),
+  makeDef({
+    id: 'ind_oil_field', name: 'Oil Extraction Field', category: 'growable', subcategory: 'Specialized oil extraction',
+    description: 'Resource-specialized growable. Develops only in a matching district on sufficiently rich deposits; output scales with local resource richness.',
+    growableZone: ZONE.INDUSTRIAL, specialization: 'oil', growLevel: 1,
+    width: 44, depth: 36, height: 15, cost: 28000, buildTicks: 310,
+    jobs: [18, 10, 4, 1], taxClass: 'ind', baseTaxPerUnit: 42, powerKw: -35,
+    waterM3Day: -8, sewageM3Day: -7, garbageKgDay: 40,
+    pollution: 24, waterPollution: 20, noise: 24, fireRisk: 1.4, milestone: 1,
+    visual: v('plant', '#8e9694', '#4f585c', '#d6a744', 1),
+  }),
+  makeDef({
+    id: 'ind_refinery', name: 'Petrochemical Refinery', category: 'growable', subcategory: 'Specialized oil extraction',
+    description: 'Resource-specialized growable. Develops only in a matching district on sufficiently rich deposits; output scales with local resource richness.',
+    growableZone: ZONE.INDUSTRIAL, specialization: 'oil', growLevel: 3,
+    width: 48, depth: 42, height: 32, cost: 58000, buildTicks: 490,
+    jobs: [36, 22, 10, 4], taxClass: 'ind', baseTaxPerUnit: 52, powerKw: -145,
+    waterM3Day: -22, sewageM3Day: -21, garbageKgDay: 80,
+    pollution: 55, waterPollution: 32, noise: 44, fireRisk: 1.8, milestone: 2,
+    visual: v('plant', '#a2a6a1', '#565f64', '#d47f42', 3),
+  }),
   // ---- Growable office & mixed use ----
   makeDef({
     id: 'off_studios',
@@ -2563,6 +2686,14 @@ export const OVERLAY_DEFS: Record<OverlayId, OverlayDef> = {
   happiness: { id: 'happiness', name: 'Happiness', short: 'Happy', unit: '0–100', lowLabel: 'Unhappy', highLabel: 'Thriving', colors: ['#c4524b', '#dfc063', '#69c97c'], description: 'Aggregated from real citizen satisfaction factors.' },
   density: { id: 'density', name: 'Building Density', short: 'Density', unit: 'FAR', lowLabel: 'Low-rise', highLabel: 'High-rise', colors: ['#39434f', '#6e8ca8', '#d8e6f2'], description: 'Built floor area ratio and zoning intensity.' },
   zoning: { id: 'zoning', name: 'Zoning & Districts', short: 'Zones', unit: 'type', lowLabel: 'Unzoned', highLabel: 'Zoned', colors: ['#6fcf73', '#4aa3df', '#e0b44c'], description: 'Painted zone cells, growable occupancy and district boundaries.' },
+  roadNetwork: { id: 'roadNetwork', name: 'Road Network', short: 'Roads', unit: 'capacity / condition', lowLabel: 'No access', highLabel: 'Connected corridor', colors: ['#28313d', '#4f88a8', '#a5f3fc'], description: 'Actual graph-connected road frontage, lane capacity, elevation and condition.' },
+  sewage: { id: 'sewage', name: 'Sewage', short: 'Sewage', unit: '% treated', lowLabel: 'Backing up', highLabel: 'Connected & treated', colors: ['#643c2e', '#8b7d5a', '#5fd0a5'], description: 'Building sewage connection and treatment headroom from the live water network.' },
+  garbage: { id: 'garbage', name: 'Garbage & Waste', short: 'Waste', unit: 'service / load', lowLabel: 'Uncollected', highLabel: 'Collected', colors: ['#6d3434', '#a68b48', '#79c879'], description: 'Stored building waste, collection freshness and processing coverage.' },
+  police: { id: 'police', name: 'Police Coverage', short: 'Police', unit: '% coverage', lowLabel: 'Unpatrolled', highLabel: 'Protected', colors: ['#412f4f', '#466fa8', '#80c7ff'], description: 'Police patrol reach and active station coverage, separate from crime risk.' },
+  groundwater: { id: 'groundwater', name: 'Groundwater', short: 'Aquifer', unit: 'availability', lowLabel: 'Deep / dry', highLabel: 'Shallow aquifer', colors: ['#5a4d38', '#397f8c', '#76e4f7'], description: 'Terrain- and shoreline-derived groundwater availability for planning pumps and districts.' },
+  resources: { id: 'resources', name: 'Natural Resources', short: 'Resources', unit: 'richness', lowLabel: 'Poor', highLabel: 'Rich deposit', colors: ['#344635', '#a68b45', '#f0a35e'], description: 'Deterministic fertility, forest, ore and oil deposits used by specialized industry growth.' },
+  tourism: { id: 'tourism', name: 'Tourism & Leisure', short: 'Tourism', unit: 'attractiveness', lowLabel: 'Few visitors', highLabel: 'Visitor destination', colors: ['#3e3b55', '#a86eb3', '#ffd166'], description: 'Hotel, landmark, park, shoreline and transit-based visitor attractiveness.' },
+  economy: { id: 'economy', name: 'Economic Productivity', short: 'Economy', unit: 'monthly output', lowLabel: 'Low output', highLabel: 'High output', colors: ['#4d3b45', '#778c55', '#f3d36a'], description: 'Occupancy- and workforce-weighted taxable economic output by building and district.' },
 };
 
 export const INFO_OVERLAYS: OverlayId[] = [
@@ -2582,6 +2713,14 @@ export const INFO_OVERLAYS: OverlayId[] = [
   'happiness',
   'density',
   'zoning',
+  'roadNetwork',
+  'sewage',
+  'garbage',
+  'police',
+  'groundwater',
+  'resources',
+  'tourism',
+  'economy',
 ];
 
 export const DEFAULT_TAX_RATES = { res: 10, com: 10, ind: 10, off: 10 };

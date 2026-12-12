@@ -1,7 +1,8 @@
 import type { GraphicsPreset } from '../sim/core/types';
 import type { DisasterFrequency, DisasterKind, JunctionControl, OverlayId, RoadClassId, RoadToolMode, TerrainToolId, TransitMode, ZonePaintTool, ZoneType } from '../sim/core/types';
 import { TICKS_PER_SECOND } from '../sim/core/types';
-import { BUILDING_DEFS, MILESTONES, ROAD_DEFS, ZONE_DEFS } from '../sim/config/catalog';
+import { BUILDING_DEFS, MILESTONES, ROAD_DEFS, ZONE_DEFS, getBuildingDef } from '../sim/config/catalog';
+import type { Id } from '../sim/core/types';
 import { ROAD_ADDON_COST_PER_M, dollarsToCents } from '../sim/config/catalog';
 import { nearestRoadEdge } from '../sim/roads/graph';
 import type { RoadAddons, RoadRules } from '../sim/roads/graph';
@@ -44,18 +45,18 @@ const HUD_EXACT = new Set([
   'tool-finish', 'tool-cancel', 'tool-inspect', 'pal-collapse', 'pal-expand', 'pal-close',
   'asset-close', 'asset-import', 'asset-continuous', 'asset-paste', 'asset-focus', 'asset-deselect',
   'asset-move-hint', 'asset-copy', 'asset-duplicate', 'asset-replace', 'asset-info', 'asset-delete',
-  'asset-cancel-replace', 'env-open',
+  'asset-cancel-replace', 'env-open', 'conn-confirm', 'conn-cancel', 'conn-avoid-water', 'terr-use-target',
 ]);
 const HUD_PREFIX = [
   'pal:', 'drawer:', 'speed:', 'road-class:', 'road-mode:', 'elev:', 'snap:', 'par-n:', 'par-gap:',
   'grid-r:', 'grid-c:', 'rb-r:', 'zone-type:', 'zone-brush:', 'brush-size:', 'build-cat:', 'build-def:',
-  'b-angle:', 'infra-kind:', 'tr-mode:', 'terr-tool:', 'unlock-idx:', 'overlay:',
+  'b-angle:', 'infra-kind:', 'tr-mode:', 'terr-tool:', 'terr-falloff:', 'conn-kind:', 'conn-style:', 'unlock-idx:', 'overlay:',
   'asset-cat:', 'asset-pick:', 'asset-snap:', 'asset-rot:', 'asset-scale:', 'asset-elev:',
 ];
 const PANEL_EXACT = new Set([
-  'focus-sel', 'close-inspector', 'close-drawer', 'b-upgrade', 'b-rot-cw', 'b-rot-ccw', 'b-repair', 'b-demolish',
+  'focus-sel', 'close-inspector', 'close-drawer', 'b-upgrade', 'b-rot-cw', 'b-rot-ccw', 'b-repair', 'b-demolish', 'b-move', 'b-duplicate', 'b-copy', 'b-replace', 'b-replace-def',
   'rd-demolish', 'jn-crosswalks', 'infra-demolish', 'dist-new', 'dist-paint', 'transit-new',
-  'dis-cancel-aim', 'ev-nofocus', 'run-integrity', 'copy-digest', 'rd-speed',
+  'hist-undo', 'hist-redo', 'dis-cancel-aim', 'ev-nofocus', 'run-integrity', 'copy-digest', 'rd-speed',
 ]);
 const PANEL_PREFIX = [
   'rd-rule:', 'rd-addon:', 'rd-elev:', 'rd-node:', 'jn-control:', 'select-road:', 'tax:', 'budget:',
@@ -102,6 +103,8 @@ export class AppController {
   private lastHudMs = 0;
   private lastPanelMs = 0;
   private lastHoverKey = '';
+  private buildingClipboard: { id: Id; defId: string; angle: number } | null = null;
+  private replaceDefId = '';
   private speedBeforeModal = 1;
   private readyPromise: Promise<void>;
   private booted = false;
@@ -263,6 +266,14 @@ export class AppController {
       onTap: (t) => this.onTap(t),
       onSecondaryTap: () => { if (!this.dialogs.isOpen) { if (this.modelTool.cancel()) return; if (this.disasterAim) this.disasterAim = null; else this.tools.secondaryTap(); } },
       onDoubleTap: (t) => { if (!this.dialogs.isOpen) this.tools.doubleTap(t.x, t.y); },
+      onLongPress: (t) => {
+        if (this.dialogs.isOpen || this.modelTool.active) return;
+        const g = this.renderer.screenToGroundLocal(t.x, t.y, this.world);
+        if (!g) return;
+        this.tools.cancel();
+        this.selectAt(g.x, g.z);
+        if (this.selection.kind !== 'none') this.hud.toast('Selected — use the inspector to move, copy, replace, or demolish.', 'info');
+      },
       onHover: (p) => this.onHover(p),
       onStrokeStart: (s) => { if (this.dialogs.isOpen) return; this.modelDragging = this.modelTool.strokeStart(s.x, s.y); if (!this.modelDragging) this.tools.strokeStart(s.x, s.y, s.shiftKey); },
       onStrokeMove: (s) => { if (this.dialogs.isOpen) return; if (this.modelDragging) this.modelTool.strokeMove(s.x, s.y); else this.tools.strokeMove(s.x, s.y); },
@@ -645,6 +656,10 @@ export class AppController {
       case 'toggle-xray': this.hud.undergroundXray = !this.hud.undergroundXray; break;
       case 'toggle-minimap': this.hud.showMinimap = !this.hud.showMinimap; break;
       case 'toggle-cinematic': this.hud.setCinematic(!this.hud.cinematic); return;
+      case 'conn-confirm': t.confirmConnection(); return;
+      case 'conn-cancel': t.cancel(); return;
+      case 'conn-avoid-water': t.adjust({ connectionAvoidWater: !s.connectionAvoidWater }); break;
+      case 'terr-use-target': t.adjust({ terrainUseTarget: !s.terrainUseTarget }); break;
       case 'tool-finish': t.finishChain(); return;
       case 'tool-cancel': t.cancel(); return;
       case 'tool-inspect': this.openPalette('inspect'); return;
@@ -676,8 +691,8 @@ export class AppController {
     if (act.startsWith('speed:')) w.setSpeed(num(act));
     else if (act.startsWith('road-class:')) {
       const rc = arg(act) as RoadClassId;
-      if (s.kind === 'road' && s.roadMode === 'upgrade') t.adjust({ roadClass: rc });
-      else t.activate({ kind: 'road', group: 'roads', label: ROAD_DEFS[rc].name, roadClass: rc, roadMode: s.roadMode === 'upgrade' || s.roadMode === 'elevation' ? 'straight' : s.roadMode });
+      if (s.kind === 'road' && (s.roadMode === 'upgrade' || s.roadMode === 'replace')) t.adjust({ roadClass: rc });
+      else t.activate({ kind: 'road', group: 'roads', label: ROAD_DEFS[rc].name, roadClass: rc, roadMode: s.roadMode === 'upgrade' || s.roadMode === 'replace' || s.roadMode === 'elevation' ? 'straight' : s.roadMode });
     } else if (act.startsWith('road-mode:')) {
       const m = arg(act) as RoadToolMode | 'demolish';
       if (m === 'demolish') t.activate({ kind: 'road_demolish', group: 'roads', label: 'Demolish Roads' });
@@ -705,6 +720,14 @@ export class AppController {
     else if (act.startsWith('infra-kind:')) {
       const k = arg(act) as import('../sim/core/types').InfraKind;
       t.activate({ kind: 'infra', group: 'infra', label: k.replace(/_/g, ' '), infraKind: k });
+    } else if (act.startsWith('conn-kind:')) {
+      const kind = arg(act) as import('../sim/world/connectionPlanner').ConnectionKind;
+      const elevation = kind === 'bridge' ? Math.max(1, s.elevation) as typeof s.elevation : kind === 'tunnel' || kind === 'metro_tunnel' ? -1 : s.elevation;
+      t.activate({ kind: 'connection', group: 'connect', label: `A→B ${kind.replace(/_/g, ' ')}`, connectionKind: kind, elevation });
+    } else if (act.startsWith('conn-style:')) {
+      t.adjust({ connectionStyle: arg(act) as import('../sim/world/connectionPlanner').ConnectionRouteStyle });
+    } else if (act.startsWith('terr-falloff:')) {
+      t.adjust({ terrainFalloff: arg(act) as import('../sim/core/types').BrushFalloff });
     } else if (act.startsWith('tr-mode:')) {
       const m = arg(act) as TransitMode;
       t.activate({ kind: 'transit_line', group: 'transit', label: `${m} line`, transitMode: m });
@@ -732,6 +755,13 @@ export class AppController {
       this.tools.adjust({ terrainStrength: Math.max(0.1, Math.min(1, v)) });
       const out = this.hud.root.querySelector('#tr-str-out');
       if (out) out.textContent = `${Math.round(v * 100)}%`;
+    } else if (act === 'terr-target') {
+      this.tools.adjust({ terrainTargetHeight: clampInt(v, -12, 70) });
+    } else if (act === 'road-grade' || act === 'conn-grade') {
+      this.tools.adjust({ maxGradePct: clampInt(v, 4, 20) });
+    } else if (act === 'conn-road-class') {
+      const rc = el.value as import('../sim/core/types').RoadClassId;
+      if (ROAD_DEFS[rc]) this.tools.adjust({ roadClass: rc });
     }
   }
 
@@ -754,6 +784,9 @@ export class AppController {
     }
     this.hud.setPalette(id, true);
     switch (id) {
+      case 'connect':
+        if (s.kind !== 'connection') t.activate({ kind: 'connection', group: 'connect', label: 'A→B Connection', connectionKind: s.connectionKind });
+        break;
       case 'roads':
         if (s.group !== 'roads' || (s.kind !== 'road' && s.kind !== 'road_demolish')) t.activate({ kind: 'road', group: 'roads', label: `${ROAD_DEFS[s.roadClass].name}`, roadMode: 'straight' });
         break;
@@ -798,6 +831,8 @@ export class AppController {
     const a2 = parts[2];
 
     switch (act) {
+      case 'hist-undo': this.onHudAction('undo', el); return;
+      case 'hist-redo': this.onHudAction('redo', el); return;
       case 'close-inspector': this.selection = { kind: 'none', id: 0 }; this.panels.invalidate(); this.panels.refresh(true); return;
       case 'close-drawer': this.panels.closeDrawer(); this.hud.invalidate(); return;
       case 'focus-sel': this.focusSelection(); return;
@@ -809,6 +844,28 @@ export class AppController {
         }
         break;
       case 'b-repair': if (sel.kind === 'building') this.reportSimple(w.repairBuilding(sel.id), 'Building repaired'); break;
+      case 'b-move':
+        if (sel.kind === 'building') { this.beginBuildingEdit(sel.id, 'move'); }
+        return;
+      case 'b-duplicate':
+        if (sel.kind === 'building') { this.beginBuildingEdit(sel.id, 'duplicate'); }
+        return;
+      case 'b-copy':
+        if (sel.kind === 'building') { const b = w.buildings.buildings.get(sel.id); if (b) { this.buildingClipboard = { id: b.id, defId: b.defId, angle: b.angle }; this.hud.toast(`Copied ${getBuildingDef(b.defId).name}. Press Ctrl+V to place a duplicate.`, 'success'); } }
+        return;
+      case 'b-replace-def': this.replaceDefId = (el as HTMLSelectElement).value; return;
+      case 'b-replace': {
+        if (sel.kind === 'building') {
+          const b = w.buildings.buildings.get(sel.id);
+          const target = this.replaceDefId || Object.values(BUILDING_DEFS).find((d) => b && d.id !== b.defId && d.category === getBuildingDef(b.defId).category && d.milestone <= w.maxMilestone)?.id;
+          if (b && target) {
+            const res = w.commitBuildingEdit(sel.id, 'replace', { defId: target });
+            this.hud.toast(res.committed ? `Replaced with ${getBuildingDef(target).name}` : res.errors[0]?.message ?? 'Replacement blocked', res.committed ? 'success' : 'danger');
+            if (res.committed) this.afterWorldEdit();
+          }
+        }
+        return;
+      }
       case 'b-demolish': if (sel.kind === 'building') this.demolishSelected(); return;
       case 'rd-demolish': case 'infra-demolish': this.demolishSelected(); return;
       case 'jn-crosswalks':
@@ -872,7 +929,6 @@ export class AppController {
           return;
         }
         const r = w.updateRoadRules([sel.id], {}, { [k]: turningOn });
-        if (r.ok && cost > 0) w.economy.chargeConstruction(w.tick, cost, 0, 'construction', `Road ${k} addition`, e.id);
         this.reportSimple(r, turningOn ? `Added ${k}${cost ? ` (${formatMoney(cost)})` : ''}` : `Removed ${k}`);
       }
     } else if (head === 'rd-elev' && sel.kind === 'road') {
@@ -955,6 +1011,19 @@ export class AppController {
     this.openPalette('zones');
     this.tools.activate({ kind: 'district_paint', group: 'zones', label: 'District Paint', districtId: id });
     this.hud.toast(`Painting ${this.world.zones.districts.get(id)?.name ?? 'district'} — drag on the map.`, 'info');
+  }
+
+  private beginBuildingEdit(id: Id, mode: 'move' | 'duplicate'): void {
+    const b = this.world.buildings.buildings.get(id);
+    if (!b) return;
+    // Free the whole map (especially on phones) and frame the source lot.
+    this.selection = { kind: 'none', id: 0 };
+    this.panels.closeDrawer();
+    this.panels.invalidate();
+    this.panels.refresh(true);
+    this.renderer.focusOn(b.x, b.z, 260);
+    this.tools.startBuildingEdit(id, mode);
+    this.hud.toast(mode === 'move' ? 'Aim at the new lot, tap to review, then Confirm.' : 'Aim at the copy location, tap to review, then Confirm.', 'info');
   }
 
   private reportSimple(r: { ok: boolean; error?: string }, okMsg: string): void {
@@ -1043,14 +1112,27 @@ export class AppController {
       case 'undo': this.onHudAction('undo', this.mount); return;
       case 'redo': this.onHudAction('redo', this.mount); return;
       case 'demolish-selected': if (this.modelTool.selectedId !== null) { this.modelTool.remove(); return; } this.demolishSelected(); return;
-      case 'model-copy': this.modelTool.copy(); return;
-      case 'model-paste': this.modelTool.pasteAt(); return;
-      case 'model-duplicate': this.modelTool.duplicate(); return;
+      case 'model-copy':
+        if (this.modelTool.selectedId !== null) { this.modelTool.copy(); return; }
+        if (this.selection.kind === 'building') { this.onPanelAction('b-copy', this.mount); return; }
+        this.modelTool.copy(); return;
+      case 'model-paste':
+        if (this.modelTool.active || !this.buildingClipboard) { this.modelTool.pasteAt(); return; }
+        {
+          const clip = this.buildingClipboard;
+          const src = this.world.buildings.buildings.has(clip.id);
+          if (src) this.beginBuildingEdit(clip.id, 'duplicate');
+          else this.hud.toast('The copied source building no longer exists.', 'warning');
+          return;
+        }
+      case 'model-duplicate':
+        if (this.modelTool.selectedId === null && this.selection.kind === 'building') { this.beginBuildingEdit(this.selection.id, 'duplicate'); return; }
+        this.modelTool.duplicate(); return;
       case 'rotate-building-cw':
       case 'rotate-building-ccw': {
         const delta = a === 'rotate-building-cw' ? Math.PI / 12 : -Math.PI / 12;
         if (this.modelTool.active) this.modelTool.rotate(delta);
-        else if (this.tools.state.kind === 'building') this.tools.rotatePlacement(delta);
+        else if (this.tools.state.kind === 'building' || this.tools.state.kind === 'building_move') this.tools.rotatePlacement(delta);
         else if (this.selection.kind === 'building') this.onPanelAction(a === 'rotate-building-cw' ? 'b-rot-cw' : 'b-rot-ccw', this.mount);
         break;
       }

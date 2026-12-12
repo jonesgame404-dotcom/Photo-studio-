@@ -162,6 +162,8 @@ export class EconomySystem {
     transitUpkeepDollarsMonth: number;
     parkedVehicles: number;
     exportedTonnes?: number;
+    taxRateFor?: (b: BuildingInstance, key: keyof TaxRates) => number;
+    serviceBudgetFor?: (b: BuildingInstance, dept: ServiceDepartment) => number;
   }): void {
     if (this.mode.unlimitedMoney) return;
     const { tick, buildings, roads, infra, utilities, pop } = opts;
@@ -172,14 +174,14 @@ export class EconomySystem {
       const def = getBuildingDef(b.defId);
       if (def.upkeep > 0 && upkeepMult > 0 && b.status !== 'rubble') {
         const dept = def.department ?? 'gov';
-        const bud = clamp(this.serviceBudgets[dept] / 100, 0.25, 1.5);
+        const bud = clamp((opts.serviceBudgetFor?.(b, dept) ?? this.serviceBudgets[dept]) / 100, 0, 1.5);
         const activeFactor = b.status === 'constructing' ? 0.35 : b.status === 'abandoned' ? 0.2 : 1;
         const cents = (dollarsToCents(def.upkeep) / TICKS_PER_MONTH) * upkeepMult * bud * activeFactor * (b.level > 1 ? 1 + (b.level - 1) * 0.35 : 1);
         this.accrue(`up:b:${dept}`, 'upkeep_service', -cents, `${deptLabel(dept)} maintenance`, dept);
       }
       if (!isOperational(b) || def.taxClass === 'none' || def.baseTaxPerUnit <= 0) continue;
       const tc = def.taxClass;
-      const rate = this.taxRates[tc];
+      const rate = opts.taxRateFor?.(b, tc) ?? this.taxRates[tc];
       const m = levelCapacityMult(b.level);
       const units = def.residents > 0 ? b.occupancy : def.jobs.some((j) => j > 0) ? b.workers : 0;
       if (units <= 0) continue;

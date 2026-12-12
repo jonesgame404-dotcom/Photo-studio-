@@ -54,7 +54,9 @@ export interface RoadRules {
   noTrucks: boolean;
   busPriority: boolean;
   noLeft: boolean;
+  noRight: boolean;
   noUTurn: boolean;
+  noPrivateCars: boolean;
 }
 
 export interface RoadBlockage {
@@ -172,7 +174,7 @@ export type SnapTarget =
   | { kind: 'edge'; edgeId: Id; s: number; x: number; z: number; y: number }
   | { kind: 'free'; x: number; z: number; y: number };
 
-export type CorridorChecker = (points: readonly Vec3[], width: number) => ValidationIssue | null;
+export type CorridorChecker = (points: readonly Vec3[], width: number, clearanceAbove?: number, ignoreBuildingIds?: readonly Id[]) => ValidationIssue | null;
 
 export const SPATIAL_CELL = 32;
 const MAX_EMBANKMENT = 3.4;
@@ -190,9 +192,11 @@ export function defaultAddons(def: RoadDef): RoadAddons {
 export function defaultRules(def: RoadDef): RoadRules {
   return {
     speedKmh: def.speedKmh,
-    noTrucks: false,
     busPriority: false,
     noLeft: def.highwayOnly,
+    noRight: false,
+    noPrivateCars: false,
+    noTrucks: def.id === 'ped_street',
     noUTurn: def.oneWay || def.lanesBack === 0 ? false : def.id !== 'two_lane',
   };
 }
@@ -326,6 +330,7 @@ export function edgeAllowedMask(e: RoadEdge): number {
   if (e.addons.bike && !def.highwayOnly && def.id !== 'ramp' && def.id !== 'ped_path') mask |= VEH_MASK.BIKE;
   if (e.addons.sidewalk && !def.highwayOnly && def.id !== 'ramp') mask |= VEH_MASK.PED;
   if (e.rules.noTrucks) mask &= ~VEH_MASK.TRUCK;
+  if (e.rules.noPrivateCars) mask &= ~(VEH_MASK.CAR | VEH_MASK.MOTO);
   if (e.rules.busPriority) mask |= VEH_MASK.BUS;
   return mask;
 }
@@ -446,6 +451,7 @@ export function computeDeckProfile(
   endY: number,
   startFixed: boolean,
   endFixed: boolean,
+  gradeLimit = def.maxGrade,
 ): DeckProfile {
   const errors: ValidationIssue[] = [];
   const warnings: ValidationIssue[] = [];
@@ -503,7 +509,7 @@ export function computeDeckProfile(
     pts[0].y = sy;
     for (let i = 1; i < n; i++) {
       const run = Math.max(0.5, dist2D(pts[i - 1], pts[i]));
-      const maxD = def.maxGrade * run;
+      const maxD = gradeLimit * run;
       const desired = target[i];
       const prev = pts[i - 1].y;
       pts[i].y = i === n - 1 ? ey : clamp(desired, prev - maxD, prev + maxD);
@@ -511,7 +517,7 @@ export function computeDeckProfile(
     pts[n - 1].y = ey;
     for (let i = n - 2; i >= 0; i--) {
       const run = Math.max(0.5, dist2D(pts[i + 1], pts[i]));
-      const maxD = def.maxGrade * run;
+      const maxD = gradeLimit * run;
       const next = pts[i + 1].y;
       const bounded = clamp(pts[i].y, next - maxD, next + maxD);
       pts[i].y = i === 0 ? (startFixed ? sy : bounded) : bounded;
@@ -527,10 +533,10 @@ export function computeDeckProfile(
     const g = Math.abs(pts[i].y - pts[i - 1].y) / run;
     if (g > maxGrade) maxGrade = g;
   }
-  if (maxGrade > def.maxGrade + 0.012) {
+  if (maxGrade > gradeLimit + 0.012) {
     errors.push({
       code: 'grade_too_steep',
-      message: `Slope ${(maxGrade * 100).toFixed(1)}% exceeds ${def.name} limit ${(def.maxGrade * 100).toFixed(0)}%. Lengthen the approach, smooth terrain, or use a lower elevation step.`,
+      message: `Slope ${(maxGrade * 100).toFixed(1)}% exceeds ${def.name} limit ${(gradeLimit * 100).toFixed(0)}%. Lengthen the approach, smooth terrain, or use a lower elevation step.`,
       x: pts[Math.floor(n / 2)].x,
       z: pts[Math.floor(n / 2)].z,
     });
@@ -639,6 +645,7 @@ function defaultControlFor(incident: RoadEdge[]): JunctionControl {
  * so building frontage, stops and active vehicles can be remapped exactly via `origin`.
  */
 export class RoadGraphBuilder {
+  gradeLimit?: number;
   readonly graph: RoadGraph;
   readonly terrain: TerrainState;
   private alloc: () => Id;
@@ -656,12 +663,13 @@ export class RoadGraphBuilder {
   costCents = 0;
   refundCents = 0;
 
-  constructor(graph: RoadGraph, terrain: TerrainState, alloc: () => Id, tick: number, realIds: boolean) {
+  constructor(graph: RoadGraph, terrain: TerrainState, alloc: () => Id, tick: number, realIds: boolean, gradeLimit?: number) {
     this.graph = graph;
     this.terrain = terrain;
     this.alloc = alloc;
     this.tick = tick;
     this.realIds = realIds;
+    this.gradeLimit = gradeLimit;
   }
 
   nextId(): Id {
@@ -909,7 +917,7 @@ export class RoadGraphBuilder {
       }
     }
     dense.push({ ...raw[raw.length - 1] });
-    const profile = computeDeckProfile(this.terrain, def, elevation, dense, startY, endY, sA.kind !== 'free', sB.kind !== 'free');
+    const profile = computeDeckProfile(this.terrain, def, elevation, dense, startY, endY, sA.kind !== 'free', sB.kind !== 'free', this.gradeLimit);
     for (const e of profile.errors) this.errors.push(e);
     for (const w of profile.warnings) if (!this.warnings.some((x) => x.code === w.code)) this.warnings.push(w);
     if (profile.errors.length) return [];
@@ -1121,9 +1129,9 @@ export class RoadGraphBuilder {
       sub[sub.length - 1].y = nb.y;
 
       // Recompute spans on the sub-piece.
-      const subProfile = computeDeckProfile(this.terrain, def, elevation, sub, na.y, nb.y, true, true);
-      if (subProfile.maxGrade > def.maxGrade + 0.015 && stations.length === 2) {
-        this.errors.push({ code: 'grade_too_steep', message: `Junction slope ${(subProfile.maxGrade * 100).toFixed(1)}% exceeds ${(def.maxGrade * 100).toFixed(0)}% limit.` });
+      const subProfile = computeDeckProfile(this.terrain, def, elevation, sub, na.y, nb.y, true, true, this.gradeLimit);
+      if (subProfile.maxGrade > (this.gradeLimit ?? def.maxGrade) + 0.015 && stations.length === 2) {
+        this.errors.push({ code: 'grade_too_steep', message: `Junction slope ${(subProfile.maxGrade * 100).toFixed(1)}% exceeds ${((this.gradeLimit ?? def.maxGrade) * 100).toFixed(0)}% limit.` });
         return [];
       }
 
@@ -1473,6 +1481,8 @@ export function buildUpgradePatch(
   targetClass: RoadClassId,
   addons: Partial<RoadAddons>,
   checker?: CorridorChecker,
+  replacement = false,
+  tick = 0,
 ): { ok: boolean; costCents: number; errors: ValidationIssue[]; warnings: ValidationIssue[]; patch: RoadGraphPatch | null } {
   const errors: ValidationIssue[] = [];
   const warnings: ValidationIssue[] = [];
@@ -1481,7 +1491,7 @@ export function buildUpgradePatch(
   if (!ids.length) return { ok: false, costCents: 0, errors: [{ code: 'no_road', message: 'Select at least one road segment to upgrade.' }], warnings, patch: null };
 
   const patch: RoadGraphPatch = {
-    label: `Upgrade ${ids.length} segment${ids.length > 1 ? 's' : ''} to ${def.name}`,
+    label: `${replacement ? 'Replace' : 'Upgrade'} ${ids.length} segment${ids.length > 1 ? 's' : ''} with ${def.name}`,
     upsertNodesBefore: [],
     upsertNodesAfter: [],
     createdNodes: [],
@@ -1506,6 +1516,8 @@ export function buildUpgradePatch(
     if (before.rules.speedKmh === oldDef.speedKmh) after.rules.speedKmh = def.speedKmh;
     after.rules.busPriority = before.rules.busPriority;
     after.rules.noTrucks = before.rules.noTrucks && !def.highwayOnly;
+    after.rules.noRight = before.rules.noRight;
+    after.rules.noPrivateCars = before.rules.noPrivateCars && !def.highwayOnly;
     after.version++;
     after.avgSpeedKmh = after.rules.speedKmh;
 
@@ -1541,10 +1553,16 @@ export function buildUpgradePatch(
     }
 
     const newCost = edgeCostCents(after);
-    const credit = Math.round(before.costCents * 0.55);
-    const delta = Math.max(0, newCost - credit);
-    after.costCents = Math.max(newCost, before.costCents);
-    patch.costCents += targetClass === before.roadClass ? Math.max(0, newCost - before.costCents) : delta;
+    const creditRate = replacement ? (tick - before.builtTick <= 60 ? 0.85 : 0.25) : 0.55;
+    const credit = Math.round(before.costCents * creditRate);
+    const delta = replacement ? newCost : Math.max(0, newCost - credit);
+    after.costCents = newCost;
+    if (replacement) {
+      patch.costCents += newCost;
+      patch.refundCents += credit;
+      after.builtTick = tick;
+      after.condition = 100;
+    } else patch.costCents += targetClass === before.roadClass ? Math.max(0, newCost - before.costCents) : delta;
     if (targetClass === before.roadClass && delta === 0 && newCost <= before.costCents) {
       // Removing paid add-ons refunds 40% of the add-on price difference.
       patch.refundCents += Math.round(Math.max(0, before.costCents - newCost) * 0.4);
@@ -1782,7 +1800,8 @@ export function deserializeRoadGraph(raw: any): RoadGraph {
   for (const e of raw?.edges ?? []) {
     const rc = String(e?.roadClass) as RoadClassId;
     if (!Object.prototype.hasOwnProperty.call(ROAD_DEFS, rc) || !Array.isArray(e.points) || e.points.length < 2) continue;
-    const copy = cloneEdge({ ...e, roadClass: rc });
+    const def = ROAD_DEFS[rc];
+    const copy = cloneEdge({ ...e, roadClass: rc, addons: { ...defaultAddons(def), ...(e.addons ?? {}) }, rules: { ...defaultRules(def), ...(e.rules ?? {}) } });
     copy.cum = polylineLengths(copy.points);
     copy.length = copy.cum[copy.cum.length - 1];
     g.edges.set(copy.id, copy);

@@ -3,7 +3,7 @@ import type { LedgerCategory } from '../core/events';
 import type { TerrainPatch } from './terrain';
 import type { RoadGraphPatch } from '../roads/graph';
 import type { BuildingPatch } from '../buildings/manager';
-import type { ZonePatch } from '../zoning/zones';
+import type { DistrictPatch, ZonePatch } from '../zoning/zones';
 import type { InfraPatch } from '../utilities/infra';
 
 export interface ChunkToggle {
@@ -24,6 +24,7 @@ export interface PatchBundle {
   roads?: RoadGraphPatch[];
   buildings?: BuildingPatch[];
   zones?: ZonePatch[];
+  districts?: DistrictPatch[];
   infra?: InfraPatch[];
   chunks?: ChunkToggle[];
   costCents: number;
@@ -67,6 +68,11 @@ export class CommandHistory {
   get redoCount(): number {
     return this.redoStack.length;
   }
+
+  /** Chronological executed commands currently on the undo stack (oldest → newest). */
+  executed(): readonly CommandRecord[] { return this.undoStack; }
+  /** Commands available to redo in next-to-redo order. */
+  redoable(): readonly CommandRecord[] { return this.redoStack; }
 
   peekUndo(): CommandRecord | undefined {
     return this.undoStack[this.undoStack.length - 1];
