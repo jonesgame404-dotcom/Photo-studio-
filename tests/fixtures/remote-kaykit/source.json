@@ -1,0 +1,22 @@
+{
+  "repository": "KayKit-Game-Assets/KayKit-City-Builder-Bits-1.0",
+  "commit": "63976910ca04d16f0fc531b9c614244be8128713",
+  "license": "CC0-1.0",
+  "author": "Kay Lousberg",
+  "files": [
+    "building_A.gltf",
+    "building_A.bin",
+    "citybits_texture.png"
+  ],
+  "upstreamPath": "addons/kaykit_city_builder_bits/Assets/gltf",
+  "gitBlobSha1": {
+    "building_A.gltf": "71c203c264e37be2e8529459e99d077c4b22b1e4",
+    "building_A.bin": "bdada5abd0bf5d5e42d22b9fad38b5cb49e24efd",
+    "citybits_texture.png": "ffffc8998d30b32bdfa6761f33c87bcdfd0ba07f"
+  },
+  "sha256": {
+    "building_A.gltf": "d9d21afb847de1c67a643cc34738f0b71d71f6a8926e8fa7f248bb6a434a22ba",
+    "building_A.bin": "29feccd24aa7b996e7a5dbeca2e5c724bfbeaa7eebad02e6fb012a92eebb1a33",
+    "citybits_texture.png": "6d2d9a5a13bce32209cd8c04572ab170504d68f34b1519165c9b0c41871e235b"
+  }
+}

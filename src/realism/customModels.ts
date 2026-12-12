@@ -281,3 +281,22 @@ export class CustomModelStore {
     this.lastEditMs = 0;
   }
 }
+
+export interface CollisionBox { x: number; z: number; width: number; depth: number; rotY: number }
+
+/** Exact 2D separating-axis test for rotated model footprints (road/solid-building collision). */
+export function obbOverlaps(a: CollisionBox, b: CollisionBox): boolean {
+  const axes: Array<[number, number]> = [];
+  for (const box of [a, b]) {
+    const c = Math.cos(box.rotY), s = Math.sin(box.rotY);
+    axes.push([c, -s], [s, c]);
+  }
+  const project = (box: CollisionBox, ax: [number, number]): [number, number] => {
+    const c = Math.cos(box.rotY), s = Math.sin(box.rotY);
+    const center = box.x * ax[0] + box.z * ax[1];
+    const rx = Math.abs((c * ax[0] - s * ax[1]) * box.width / 2);
+    const rz = Math.abs((s * ax[0] + c * ax[1]) * box.depth / 2);
+    return [center - rx - rz, center + rx + rz];
+  };
+  return axes.every((ax) => { const pa = project(a, ax), pb = project(b, ax); return pa[1] >= pb[0] && pb[1] >= pa[0]; });
+}

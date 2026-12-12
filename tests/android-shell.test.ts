@@ -66,4 +66,29 @@ describe('Android shell startup safety (OEM crash regressions)', () => {
     expect(base).not.toContain('RenderProcessGoneDetail');
     expect(main).toContain('@android.annotation.TargetApi(26)');
   });
+
+  it('enables optional HTTPS providers without broad storage and isolates the native bridge from embeds', () => {
+    expect(manifest).toContain('android.permission.INTERNET');
+    expect(manifest).not.toMatch(/READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE|MANAGE_EXTERNAL_STORAGE/);
+    expect(main).toContain('trustedBridgeCall(String token)');
+    expect(main).toContain('MessageDigest.isEqual');
+    const bridge = methodBody(main, 'public final class SaveBridge');
+    const methods = bridge.match(/@JavascriptInterface\s+public (?:String|void|boolean) [A-Za-z]+\([^)]*\)/g) || [];
+    expect(methods.length).toBeGreaterThanOrEqual(8);
+    for (const method of methods) expect(method).toContain('String token');
+    expect(main).toContain('setAcceptThirdPartyCookies(webView, false)');
+    expect(main).toContain('setSafeBrowsingEnabled(true)');
+  });
+
+  it('opens external HTTPS sources in the browser and imports all selected model companions', () => {
+    expect(main).toContain('Intent.ACTION_VIEW');
+    expect(main).toContain('!"https".equalsIgnoreCase(uri.getScheme())');
+    const chooser = methodBody(main, 'public boolean onShowFileChooser');
+    expect(chooser).toContain('application/zip');
+    expect(chooser).toContain('model/gltf+json');
+    expect(chooser).toContain('Intent.EXTRA_ALLOW_MULTIPLE');
+    const result = methodBody(main, 'protected void onActivityResult');
+    expect(result).toContain('WebChromeClient.FileChooserParams.parseResult(resultCode, data)');
+    expect(result).not.toContain('getItemAt(0)');
+  });
 });

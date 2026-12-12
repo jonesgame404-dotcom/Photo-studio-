@@ -38,7 +38,7 @@ const server = http.createServer((req, res) => {
       const reportLink = fs.existsSync(path.join(dir, report)) ? ` · <a href="/${encodeURIComponent(report)}">verification report</a>` : '';
       return `<section class="card">
         <h2>${f}</h2>
-        <p>${(buf.length / 1048576).toFixed(2)} MiB · Android 7.0+ (minSdk 24, targetSdk 34) · offline, no INTERNET permission</p>
+        <p>${(buf.length / 1048576).toFixed(2)} MiB · Android 7.0+ (minSdk 24, targetSdk 34) · offline core + optional online Asset Studio (INTERNET), no broad storage permission</p>
         <p><a class="btn" href="/${encodeURIComponent(f)}" download>Download APK</a>${reportLink}</p>
         <code>SHA-256 ${sha}</code>
         <p class="note">Debug-signed build: Android will ask you to allow installs from your browser/file manager and Play Protect may warn about an unrecognized developer.</p>

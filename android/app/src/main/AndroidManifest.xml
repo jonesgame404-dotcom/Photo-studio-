@@ -12,7 +12,8 @@
     <uses-feature android:name="android.hardware.vibrate" android:required="false" />
     <uses-permission android:name="android.permission.VIBRATE" />
 
-    <!-- Fully offline: no INTERNET or broad storage permissions. Save import/export uses SAF. -->
+    <!-- Optional online Asset Studio only; core simulation/saves work offline. No broad storage. -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <application
         android:name=".CityApp"
         android:allowBackup="true"

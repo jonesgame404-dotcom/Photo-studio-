@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { clone as skeletonClone } from 'three/addons/utils/SkeletonUtils.js';
 import type { AssetLibrary } from '../assets3d/library';
 import type { BuiltAsset } from '../assets3d/pbrModels';
 import type { PresetConfig } from '../sim/config/catalog';
@@ -58,6 +59,10 @@ export class CustomModelView {
   readonly group = new THREE.Group();
   readonly overlayGroup = new THREE.Group();
   private lods = new Map<number, THREE.LOD>();
+  private mixers = new Map<number, THREE.AnimationMixer>();
+  /** Reports unloadable placed assets once per failure set. */
+  onMissingAssets: ((ids: string[]) => void) | null = null;
+  private lastMissingKey = '';
   private batches = new Map<string, Batch>();
   private pickGroup = new THREE.Group();
   private pickMeshes: THREE.Mesh[] = [];
@@ -73,6 +78,7 @@ export class CustomModelView {
   private loading = false;
   visibleModels = 0;
   instancedModels = 0;
+  get animatedModels(): number { return this.mixers.size; }
 
   constructor(private library: AssetLibrary, private occlusion: WebGL2OcclusionCuller | null = null) {
     this.group.name = 'custom-models';
@@ -96,7 +102,6 @@ export class CustomModelView {
 
   /** Loads any not-yet-cached templates, then rebuilds if the store changed. */
   update(store: CustomModelStore, camera: THREE.PerspectiveCamera, preset: PresetConfig, dtSec = 0): void {
-    void dtSec;
     const missing = new Set<string>();
     for (const m of store.models.values()) if (!this.library.isLoaded(m.assetId)) missing.add(m.assetId);
     if (missing.size > 0 && !this.loading) {
@@ -108,6 +113,7 @@ export class CustomModelView {
     }
     const cp = camera.position;
     const camKey = `${Math.round(cp.x / 6)}:${Math.round(cp.y / 6)}:${Math.round(cp.z / 6)}:${preset.lodBias}:${Math.round(preset.drawDistance)}`;
+    for (const mixer of this.mixers.values()) mixer.update(dtSec);
     if (store.version !== this.lastVersion) {
       this.rebuild(store, preset);
       this.lastVersion = store.version;
@@ -138,6 +144,8 @@ export class CustomModelView {
   }
 
   private clearRenderables(): void {
+    for (const mixer of this.mixers.values()) { mixer.stopAllAction(); }
+    this.mixers.clear();
     for (const lod of this.lods.values()) this.group.remove(lod);
     this.lods.clear();
     for (const b of this.batches.values()) {
@@ -159,7 +167,7 @@ export class CustomModelView {
     }
     for (const [assetId, list] of byAsset) {
       const tpl = this.library.peek(assetId)!;
-      if (list.length >= INSTANCE_THRESHOLD) this.buildBatch(assetId, list, tpl);
+      if (list.length >= INSTANCE_THRESHOLD && !(tpl.animations?.length)) this.buildBatch(assetId, list, tpl);
       else for (const m of list) this.addLodInstance(m, tpl, preset);
       for (const m of list) this.addPickBox(m, tpl);
     }
@@ -169,9 +177,9 @@ export class CustomModelView {
   private addLodInstance(m: PlacedModel, tpl: BuiltAsset, preset: PresetConfig): void {
     const lod = new THREE.LOD();
     const [d0, d1] = this.lodDistances(tpl, preset);
-    lod.addLevel(tpl.lods[0].clone(true), 0);
-    lod.addLevel(tpl.lods[1].clone(true), d0);
-    lod.addLevel(tpl.lods[2].clone(true), d1);
+    lod.addLevel(skeletonClone(tpl.lods[0]), 0);
+    lod.addLevel(skeletonClone(tpl.lods[1]), d0);
+    lod.addLevel(skeletonClone(tpl.lods[2]), d1);
     lod.position.set(m.x, m.y, m.z);
     lod.rotation.y = m.rotY;
     lod.scale.setScalar(m.scale);
@@ -179,6 +187,11 @@ export class CustomModelView {
     lod.traverse((o) => o.layers.set(0));
     this.group.add(lod);
     this.lods.set(m.id, lod);
+    if (tpl.animations?.length) {
+      const mixer = new THREE.AnimationMixer(lod);
+      for (const clip of tpl.animations) mixer.clipAction(clip).play();
+      this.mixers.set(m.id, mixer);
+    }
   }
 
   private buildBatch(assetId: string, list: PlacedModel[], tpl: BuiltAsset): void {

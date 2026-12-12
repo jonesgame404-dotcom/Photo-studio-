@@ -495,7 +495,7 @@ export function verifyApk(apkPath, options = {}) {
 
     const p = runOptional(aapt2, ['dump', 'permissions', abs]);
     check('aapt2.permissions', p.ran && p.ok, p.output?.replace(/\n/g, '; ') || 'none');
-    check('aapt2.no_internet_permission', !/android\.permission\.INTERNET/.test(p.output || ''), 'offline shell: no INTERNET permission');
+    check('aapt2.asset_studio_internet_permission', /android\.permission\.INTERNET/.test(p.output || ''), 'optional online Asset Studio: INTERNET declared');
     check('aapt2.no_broad_storage', !/READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE|MANAGE_EXTERNAL_STORAGE/.test(p.output || ''), 'SAF only');
     permissions = (p.output || '').split('\n').filter((l) => l.startsWith('uses-permission:')).map((l) => l.trim());
   }

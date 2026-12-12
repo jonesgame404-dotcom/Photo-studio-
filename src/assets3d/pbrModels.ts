@@ -8,6 +8,15 @@ export interface BuiltAsset {
   footprint: [number, number];
   height: number;
   nightMaterials: THREE.MeshStandardMaterial[];
+  /** Authored glTF/FBX clips, preserved for the viewer and live placed instances. */
+  animations?: THREE.AnimationClip[];
+  stats?: {
+    triangles: number;
+    lodTriangles?: [number, number, number];
+    textureResolution: number;
+    dimensions: [number, number, number];
+    materials: number;
+  };
   dispose(): void;
 }
 
@@ -517,14 +526,33 @@ export function buildProceduralAsset(assetId: string): BuiltAsset {
     g.updateMatrixWorld(true);
     lods.push(g);
   }
-  const root = new THREE.Group();
   for (const l of lods) patchObjectMaterials(l, { snow: 0.9, wet: 0.5, macro: 0.25 });
-  void root;
+  const countTris = (root: THREE.Object3D): number => {
+    let n = 0;
+    root.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh) n += (m.geometry.index?.count ?? m.geometry.attributes.position?.count ?? 0) / 3; });
+    return Math.round(n);
+  };
+  const lodTriangles = lods.map(countTris) as [number, number, number];
+  const materialSet = new Set<THREE.Material>();
+  let textureResolution = 0;
+  lods[0].traverse((o) => {
+    const mesh = o as THREE.Mesh; if (!mesh.isMesh) return;
+    for (const m of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+      materialSet.add(m);
+      const std = m as THREE.MeshStandardMaterial;
+      for (const tex of [std.map, std.normalMap, std.roughnessMap, std.metalnessMap, std.emissiveMap, std.aoMap]) {
+        const img = tex?.image as { width?: number; height?: number } | undefined;
+        if (img?.width && img.height) textureResolution = Math.max(textureResolution, img.width, img.height);
+      }
+    }
+  });
+  const bounds = new THREE.Box3().setFromObject(lods[0]).getSize(new THREE.Vector3());
   return {
     lods: lods as BuiltAsset['lods'],
     footprint: def.footprint,
     height: def.height,
     nightMaterials: night,
+    stats: { triangles: lodTriangles[0], lodTriangles, textureResolution, dimensions: [bounds.x, bounds.y, bounds.z], materials: materialSet.size },
     dispose() {
       for (const gg of geos) gg.dispose();
       for (const mm of mats) mm.dispose();

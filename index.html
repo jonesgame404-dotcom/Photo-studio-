@@ -30,8 +30,13 @@
           };
         }
         var APP_VERSION = '0.2.0';
+        window.__cbpNativeToken = nativeToken;
+        function nativeToken() {
+          var m = /^#cbp-native=(.+)$/.exec(window.location.hash || '');
+          return m ? decodeURIComponent(m[1]) : '';
+        }
         function btrace(step) {
-          try { if (window.AndroidSaveBridge && window.AndroidSaveBridge.trace) window.AndroidSaveBridge.trace(step); } catch (e) {}
+          try { if (window.AndroidSaveBridge && window.AndroidSaveBridge.trace) window.AndroidSaveBridge.trace(nativeToken(), step); } catch (e) {}
         }
         btrace('html-watchdog');
         var done = false;
@@ -48,7 +53,7 @@
           } catch (e) { lines.push('WebGL2: probe threw ' + e); }
           try {
             if (window.AndroidSaveBridge && window.AndroidSaveBridge.getAppInfo) {
-              lines.push('Android: ' + window.AndroidSaveBridge.getAppInfo());
+              lines.push('Android: ' + window.AndroidSaveBridge.getAppInfo(nativeToken()));
             }
           } catch (e2) { lines.push('Android bridge error: ' + e2); }
           if (extra) lines.push('', String(extra));
@@ -91,7 +96,7 @@
 
         window.__cbpBootDone = function () {
           done = true;
-          try { if (window.AndroidSaveBridge && window.AndroidSaveBridge.bootOk) window.AndroidSaveBridge.bootOk(); } catch (e) {}
+          try { if (window.AndroidSaveBridge && window.AndroidSaveBridge.bootOk) window.AndroidSaveBridge.bootOk(nativeToken()); } catch (e) {}
           if (timer) { clearTimeout(timer); timer = null; }
           var fault = text('boot-fault');
           if (fault && fault.parentNode) fault.parentNode.removeChild(fault);

@@ -10,9 +10,14 @@ export type AssetCategory =
   | 'houses' | 'apartments' | 'skyscrapers' | 'malls' | 'offices' | 'factories'
   | 'schools' | 'hospitals' | 'police' | 'fire' | 'vehicles' | 'buses'
   | 'trees' | 'plants' | 'streetlights' | 'traffic-signals' | 'bridges'
-  | 'parks' | 'monuments' | 'airports' | 'railway-stations';
+  | 'parks' | 'monuments' | 'airports' | 'railway-stations'
+  | 'commercial' | 'warehouses' | 'hotels'
+  | 'roads' | 'highways' | 'tunnels' | 'roundabouts' | 'signs' | 'parking' | 'bus-stops' | 'metro-stations'
+  | 'trucks' | 'motorcycles' | 'police-vehicles' | 'fire-vehicles' | 'ambulances' | 'trains' | 'airplanes' | 'ships'
+  | 'grass' | 'forests' | 'rocks' | 'mountains' | 'rivers' | 'lakes' | 'waterfalls' | 'beaches' | 'street-decorations';
 
-export type AssetSource = 'glb-cc0' | 'procedural-pbr' | 'user-import';
+export type AssetSource = 'glb-cc0' | 'procedural-pbr' | 'user-import' | 'custom-preset';
+export type AssetGroup = 'buildings' | 'infrastructure' | 'vehicles' | 'environment' | 'props';
 export type ModelFormat = 'glb' | 'gltf' | 'fbx' | 'obj' | 'procedural';
 
 export interface AssetDef {
@@ -35,33 +40,62 @@ export interface AssetDef {
   /** Relative URL for bundled GLBs. */
   url?: string;
   sha256?: string;
+  group?: AssetGroup;
+  topics?: string[];
+  provider?: string;
+  sourceUrl?: string;
+  downloadSize?: number;
+  triangles?: number;
+  dimensions?: [number, number, number];
+  textureResolution?: number;
+  animations?: string[];
+  contentHash?: string;
+  favorite?: boolean;
+  lastUsedAt?: number;
+  createdAt?: number;
+  /** Custom presets reference an existing playable template. */
+  baseAssetId?: string;
+  defaultScale?: number;
+  defaultRotY?: number;
+  defaultElev?: number;
+  collision?: 'solid' | 'ground' | 'overpass' | 'none';
 }
 
-export const ASSET_CATEGORIES: Array<{ id: AssetCategory | 'all' | 'imported'; label: string }> = [
-  { id: 'all', label: 'All' },
-  { id: 'houses', label: 'Houses' },
-  { id: 'apartments', label: 'Apartments' },
-  { id: 'skyscrapers', label: 'Skyscrapers' },
-  { id: 'malls', label: 'Malls' },
-  { id: 'offices', label: 'Offices' },
-  { id: 'factories', label: 'Factories' },
-  { id: 'schools', label: 'Schools' },
-  { id: 'hospitals', label: 'Hospitals' },
-  { id: 'police', label: 'Police' },
-  { id: 'fire', label: 'Fire' },
-  { id: 'vehicles', label: 'Vehicles' },
-  { id: 'buses', label: 'Buses' },
-  { id: 'trees', label: 'Trees' },
-  { id: 'plants', label: 'Plants' },
-  { id: 'streetlights', label: 'Streetlights' },
-  { id: 'traffic-signals', label: 'Signals' },
-  { id: 'bridges', label: 'Bridges' },
-  { id: 'parks', label: 'Parks' },
-  { id: 'monuments', label: 'Monuments' },
-  { id: 'airports', label: 'Airports' },
-  { id: 'railway-stations', label: 'Rail Stations' },
-  { id: 'imported', label: 'My Imports' },
+export type CategoryFilter = AssetCategory | 'all' | 'imported' | 'favorites' | 'recent' | 'custom';
+const CORE_ASSET_CATEGORIES: Array<{ id: CategoryFilter; label: string }> = [
+  { id: 'all', label: 'All' }, { id: 'houses', label: 'Houses' }, { id: 'apartments', label: 'Apartments' },
+  { id: 'skyscrapers', label: 'Skyscrapers' }, { id: 'malls', label: 'Malls' }, { id: 'offices', label: 'Offices' },
+  { id: 'factories', label: 'Factories' }, { id: 'schools', label: 'Schools' }, { id: 'hospitals', label: 'Hospitals' },
+  { id: 'police', label: 'Police' }, { id: 'fire', label: 'Fire' }, { id: 'vehicles', label: 'Vehicles' },
+  { id: 'buses', label: 'Buses' }, { id: 'trees', label: 'Trees' }, { id: 'plants', label: 'Plants' },
+  { id: 'streetlights', label: 'Streetlights' }, { id: 'traffic-signals', label: 'Signals' }, { id: 'bridges', label: 'Bridges' },
+  { id: 'parks', label: 'Parks' }, { id: 'monuments', label: 'Monuments' }, { id: 'airports', label: 'Airports' },
+  { id: 'railway-stations', label: 'Rail Stations' }, { id: 'imported', label: 'My Imports' },
 ];
+const EXTENDED_ASSET_CATEGORIES: Array<{ id: CategoryFilter; label: string }> = [
+  { id: 'commercial', label: 'Commercial' }, { id: 'warehouses', label: 'Warehouses' }, { id: 'hotels', label: 'Hotels' },
+  { id: 'roads', label: 'Roads' }, { id: 'highways', label: 'Highways' }, { id: 'tunnels', label: 'Tunnels' },
+  { id: 'roundabouts', label: 'Roundabouts' }, { id: 'signs', label: 'Road Signs' }, { id: 'parking', label: 'Parking' },
+  { id: 'bus-stops', label: 'Bus Stops' }, { id: 'metro-stations', label: 'Metro Stations' }, { id: 'trucks', label: 'Trucks' },
+  { id: 'motorcycles', label: 'Motorcycles' }, { id: 'police-vehicles', label: 'Police Vehicles' }, { id: 'fire-vehicles', label: 'Fire Engines' },
+  { id: 'ambulances', label: 'Ambulances' }, { id: 'trains', label: 'Trains' }, { id: 'airplanes', label: 'Airplanes' }, { id: 'ships', label: 'Ships' },
+  { id: 'grass', label: 'Grass' }, { id: 'forests', label: 'Forests' }, { id: 'rocks', label: 'Rocks' }, { id: 'mountains', label: 'Mountains' },
+  { id: 'rivers', label: 'Rivers' }, { id: 'lakes', label: 'Lakes' }, { id: 'waterfalls', label: 'Waterfalls' }, { id: 'beaches', label: 'Beaches' },
+  { id: 'street-decorations', label: 'Street Decorations' },
+];
+export const ASSET_CATEGORIES = [...CORE_ASSET_CATEGORIES, ...EXTENDED_ASSET_CATEGORIES];
+export const ASSET_GROUPS: Array<{ id: AssetGroup | 'all'; label: string; categories: AssetCategory[] }> = [
+  { id: 'all', label: 'All city categories', categories: [] },
+  { id: 'buildings', label: 'Buildings', categories: ['houses','apartments','skyscrapers','commercial','malls','factories','warehouses','offices','schools','hospitals','hotels','airports','railway-stations','police','fire'] },
+  { id: 'infrastructure', label: 'Roads & infrastructure', categories: ['roads','highways','bridges','tunnels','roundabouts','streetlights','traffic-signals','signs','parking','bus-stops','metro-stations','railway-stations','airports'] },
+  { id: 'vehicles', label: 'Vehicles', categories: ['vehicles','buses','trucks','motorcycles','police-vehicles','fire-vehicles','ambulances','trains','airplanes','ships'] },
+  { id: 'environment', label: 'Environment', categories: ['trees','grass','forests','plants','rocks','mountains','rivers','lakes','waterfalls','beaches','parks','street-decorations'] },
+  { id: 'props', label: 'Props & landmarks', categories: ['monuments','street-decorations','parks'] },
+];
+export function assetGroup(category: AssetCategory): AssetGroup {
+  if (category === 'monuments' || category === 'street-decorations') return 'props';
+  return ASSET_GROUPS.find((g) => g.id !== 'all' && g.categories.includes(category))?.id as AssetGroup ?? 'props';
+}
 
 const ORIGINAL = 'City Builder Pro — original procedural PBR model (CC0)';
 function proc(
@@ -119,20 +153,23 @@ export function cc0ToAsset(m: CC0ManifestModel): AssetDef {
 }
 
 /** Case-insensitive multi-token search across name, tags, category and source/format badges. */
-export function searchAssets(assets: AssetDef[], query: string, category: AssetCategory | 'all' | 'imported' = 'all'): AssetDef[] {
+export function searchAssets(assets: AssetDef[], query: string, category: CategoryFilter = 'all'): AssetDef[] {
   const tokens = query.toLowerCase().split(/\s+/).map((t) => t.trim()).filter(Boolean);
   return assets.filter((a) => {
     if (category === 'imported' && a.source !== 'user-import') return false;
-    if (category !== 'all' && category !== 'imported' && a.category !== category) return false;
+    if (category === 'custom' && a.source !== 'custom-preset') return false;
+    if (category === 'favorites' && !a.favorite) return false;
+    if (category === 'recent' && !(a.lastUsedAt || a.createdAt)) return false;
+    if (!['all','imported','custom','favorites','recent'].includes(category) && a.category !== category) return false;
     if (tokens.length === 0) return true;
     const hay = `${a.name} ${a.category} ${a.source} ${a.format} ${a.license} ${a.tags.join(' ')}`.toLowerCase();
     return tokens.every((t) => hay.includes(t));
-  }).sort((a, b) => a.name.localeCompare(b.name));
+  }).sort((a, b) => category === 'recent' ? (b.lastUsedAt || b.createdAt || 0) - (a.lastUsedAt || a.createdAt || 0) : a.name.localeCompare(b.name));
 }
 
 /** Ensures every category requested in spec section B is represented. */
 export function missingCategories(assets: AssetDef[]): AssetCategory[] {
   const have = new Set(assets.map((a) => a.category));
-  return ASSET_CATEGORIES.filter((c) => c.id !== 'all' && c.id !== 'imported' && !have.has(c.id as AssetCategory))
+  return CORE_ASSET_CATEGORIES.filter((c) => c.id !== 'all' && c.id !== 'imported' && !have.has(c.id as AssetCategory))
     .map((c) => c.id as AssetCategory);
 }

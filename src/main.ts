@@ -12,6 +12,7 @@ declare global {
       isKnownAction: typeof isKnownAction;
       newGame: (cfg: NewGameConfig) => Promise<void>;
     };
+    __cbpNativeToken?: () => string;
     __cbpAndroidBack?: () => boolean;
     __cbpAndroidPause?: () => void;
     __cbpAndroidTrimMemory?: (level: number) => void;
@@ -48,8 +49,8 @@ function showFatal(title: string, detail: string): void {
 
 function traceBoot(step: string): void {
   try {
-    (window as unknown as { AndroidSaveBridge?: { trace?: (s: string) => void } })
-      .AndroidSaveBridge?.trace?.(step);
+    (window as unknown as { AndroidSaveBridge?: { trace?: (token: string, s: string) => void } })
+      .AndroidSaveBridge?.trace?.(window.__cbpNativeToken?.() ?? '', step);
   } catch { /* diagnostics are best-effort */ }
 }
 

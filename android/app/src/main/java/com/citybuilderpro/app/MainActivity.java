@@ -24,6 +24,7 @@ import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.webkit.ConsoleMessage;
+import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
@@ -61,9 +62,10 @@ import java.util.UUID;
  * Offline WebView host for City Builder Pro.
  *
  * - Serves bundled assets/www over https://appassets.androidplatform.net/ so ES modules and
- *   IndexedDB get a stable, non-file origin without AndroidX or INTERNET permission.
+ *   IndexedDB get a stable origin. Optional provider downloads use HTTPS INTERNET access.
  * - Landscape-first immersive UI; hardware Back maps to the app's Escape/back state machine.
- * - Save export/import use Storage Access Framework (no broad storage permission).
+ * - Save/model export/import use Storage Access Framework (no broad storage permission).
+ * - Third-party Sketchfab frames cannot invoke the token-gated native bridge.
  * - Pauses WebView timers and triggers an autosave on onPause.
  */
 public class MainActivity extends Activity {
@@ -78,6 +80,7 @@ public class MainActivity extends Activity {
             "<h2>City Builder Pro asset missing</h2><p>A bundled game file could not be read from the APK. Reinstall the APK.</p></body></html>";
 
     private WebView webView;
+    private String bridgeToken = UUID.randomUUID().toString();
     private ValueCallback<Uri[]> fileChooserCallback;
     private final Map<String, ExportTx> exports = new HashMap<String, ExportTx>();
     private ExportTx pendingExport;
@@ -144,6 +147,7 @@ public class MainActivity extends Activity {
             CityApp.trace(this, "webview-configured");
             if (savedInstanceState != null) {
                 webView.restoreState(savedInstanceState);
+                syncBridgeToken(webView.getUrl());
                 if (webView.getUrl() == null) {
                     webView.post(new Runnable() { @Override public void run() { loadStart(); } });
                 }
@@ -161,7 +165,7 @@ public class MainActivity extends Activity {
     private void loadStart() {
         if (webView == null) return;
         CityApp.trace(this, "loadUrl");
-        webView.loadUrl(START_URL);
+        webView.loadUrl(START_URL + "#cbp-native=" + bridgeToken);
     }
 
     private String webViewInfo() {
@@ -183,7 +187,9 @@ public class MainActivity extends Activity {
         s.setLoadWithOverviewMode(true);
         s.setUseWideViewPort(true);
         s.setCacheMode(WebSettings.LOAD_NO_CACHE);
-        try { if (Build.VERSION.SDK_INT >= 26) s.setSafeBrowsingEnabled(false); }
+        try { CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false); }
+        catch (Throwable t) { Log.w(TAG, "third-party cookie policy unsupported", t); }
+        try { if (Build.VERSION.SDK_INT >= 26) s.setSafeBrowsingEnabled(true); }
         catch (Throwable t) { Log.w(TAG, "setSafeBrowsingEnabled unsupported", t); }
 
         boolean debuggable = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
@@ -216,7 +222,12 @@ public class MainActivity extends Activity {
                 Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                 intent.addCategory(Intent.CATEGORY_OPENABLE);
                 intent.setType("*/*");
-                intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"text/plain", "application/json", "application/octet-stream"});
+                intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                        "text/plain", "application/json", "application/octet-stream", "application/zip",
+                        "application/x-zip-compressed", "model/gltf+json", "model/gltf-binary",
+                        "image/png", "image/jpeg", "image/webp"});
+                intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,
+                        params != null && params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE);
                 try {
                     startActivityForResult(intent, REQ_IMPORT);
                     return true;
@@ -386,13 +397,8 @@ public class MainActivity extends Activity {
             fileChooserCallback = null;
             if (cb == null) return;
             if (resultCode == RESULT_OK && data != null) {
-                if (data.getClipData() != null && data.getClipData().getItemCount() > 0) {
-                    cb.onReceiveValue(new Uri[]{data.getClipData().getItemAt(0).getUri()});
-                } else if (data.getData() != null) {
-                    cb.onReceiveValue(new Uri[]{data.getData()});
-                } else {
-                    cb.onReceiveValue(null);
-                }
+                // WebChromeClient's parser preserves every SAF ClipData item for glTF+bin+textures.
+                cb.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(resultCode, data));
             } else {
                 cb.onReceiveValue(null);
             }
@@ -443,9 +449,47 @@ public class MainActivity extends Activity {
         if (c != null) try { c.close(); } catch (IOException ignored) { /* best effort */ }
     }
 
+    private void syncBridgeToken(String url) {
+        if (url == null) return;
+        Uri uri = Uri.parse(url);
+        if (!HOST.equalsIgnoreCase(uri.getHost())) return;
+        String fragment = uri.getFragment();
+        if (fragment != null && fragment.startsWith("cbp-native=") && fragment.length() > 11) {
+            bridgeToken = fragment.substring(11);
+        }
+    }
+
+    private boolean trustedBridgeCall(String token) {
+        // Constant-time comparison; the URL fragment is never sent in Referer and cross-origin
+        // Sketchfab iframes cannot read the parent frame's location or JavaScript globals.
+        if (token == null) return false;
+        byte[] a = token.getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        byte[] b = bridgeToken.getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        return java.security.MessageDigest.isEqual(a, b);
+    }
+
+    private boolean allowedEmbed(Uri uri) {
+        if (uri == null || !"https".equalsIgnoreCase(uri.getScheme())) return false;
+        String host = uri.getHost();
+        return host != null && (host.equalsIgnoreCase("sketchfab.com") || host.toLowerCase(Locale.US).endsWith(".sketchfab.com"));
+    }
+
+    private boolean openExternal(Uri uri) {
+        if (uri == null || !"https".equalsIgnoreCase(uri.getScheme())) return true;
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW, uri);
+            intent.addCategory(Intent.CATEGORY_BROWSABLE);
+            startActivity(intent);
+        } catch (ActivityNotFoundException ex) {
+            toast("No browser is available to open this source page.");
+        }
+        return true;
+    }
+
     public final class SaveBridge {
         @JavascriptInterface
-        public String getAppInfo() {
+        public String getAppInfo(String token) {
+            if (!trustedBridgeCall(token)) return "";
             String version = "0.2.0";
             int code = 4;
             try {
@@ -459,18 +503,21 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void trace(String step) {
+        public void trace(String token, String step) {
+            if (!trustedBridgeCall(token)) return;
             if (step != null && step.length() <= 80) CityApp.trace(MainActivity.this, "js:" + step);
         }
 
         @JavascriptInterface
-        public void bootOk() {
+        public void bootOk(String token) {
+            if (!trustedBridgeCall(token)) return;
             CityApp.trace(MainActivity.this, "js:boot-ok");
             CityApp.clearTrace(MainActivity.this);
         }
 
         @JavascriptInterface
-        public String beginExport(String filename, String mime, int totalChunks) {
+        public String beginExport(String token, String filename, String mime, int totalChunks) {
+            if (!trustedBridgeCall(token)) return "";
             if (totalChunks < 1 || totalChunks > 2048) return "";
             String safe = filename == null ? "city.cbpsave" : filename.replaceAll("[^A-Za-z0-9._-]", "_");
             String id = UUID.randomUUID().toString();
@@ -489,7 +536,8 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public boolean writeExportChunk(String txId, int index, String chunk) {
+        public boolean writeExportChunk(String token, String txId, int index, String chunk) {
+            if (!trustedBridgeCall(token)) return false;
             ExportTx tx;
             synchronized (exports) { tx = exports.get(txId); }
             if (tx == null || index != tx.received || chunk == null) return false;
@@ -510,7 +558,8 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public boolean finishExport(String txId) {
+        public boolean finishExport(String token, String txId) {
+            if (!trustedBridgeCall(token)) return false;
             final ExportTx tx;
             synchronized (exports) { tx = exports.get(txId); }
             if (tx == null || tx.received != tx.expectedChunks || pendingExport != null) {
@@ -541,7 +590,8 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void haptic(int ms) {
+        public void haptic(String token, int ms) {
+            if (!trustedBridgeCall(token)) return;
             try {
                 Vibrator v = (Vibrator) getSystemService(VIBRATOR_SERVICE);
                 if (v != null && v.hasVibrator()) v.vibrate(Math.max(5, Math.min(60, ms)));
@@ -549,7 +599,8 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void setImmersive() {
+        public void setImmersive(String token) {
+            if (!trustedBridgeCall(token)) return;
             runOnUiThread(new Runnable() {
                 @Override public void run() { applyImmersive(); }
             });
@@ -581,7 +632,15 @@ public class MainActivity extends Activity {
         public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
             if (request == null || request.getUrl() == null) return null;
             Uri uri = request.getUrl();
-            if (!HOST.equalsIgnoreCase(uri.getHost())) return null;
+            if (!HOST.equalsIgnoreCase(uri.getHost())) {
+                Map<String, String> headers = request.getRequestHeaders();
+                String dest = headers == null ? null : headers.get("Sec-Fetch-Dest");
+                if ("iframe".equalsIgnoreCase(dest) && !allowedEmbed(uri)) {
+                    return new WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", null,
+                            new ByteArrayInputStream(new byte[0]));
+                }
+                return null;
+            }
             if (!"GET".equalsIgnoreCase(request.getMethod())) {
                 return new WebResourceResponse("text/plain", "UTF-8", 405, "Method Not Allowed", null,
                         new ByteArrayInputStream(new byte[0]));
@@ -593,12 +652,16 @@ public class MainActivity extends Activity {
         @Override
         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
             Uri uri = request != null ? request.getUrl() : null;
-            return uri == null || !HOST.equalsIgnoreCase(uri.getHost());
+            if (uri == null) return true;
+            if (HOST.equalsIgnoreCase(uri.getHost())) return false;
+            if (request != null && !request.isForMainFrame()) return !allowedEmbed(uri);
+            return openExternal(uri);
         }
 
         @Override
         public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
             super.onPageStarted(view, url, favicon);
+            syncBridgeToken(url);
             CityApp.trace(MainActivity.this, "page-started");
         }
 

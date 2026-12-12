@@ -8,16 +8,28 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import net from 'node:net';
+import { spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { chromium as pw } from 'playwright-core';
 import { resolveChromium } from '../../scripts/setup-headless-chromium.mjs';
 import { REPO_ROOT } from '../../scripts/toolchain.mjs';
 
 const argv = process.argv.slice(2);
-const baseUrl = argv.includes('--url') ? argv[argv.indexOf('--url') + 1] : (process.env.CBP_E2E_URL || 'http://127.0.0.1:5173');
+const explicitUrl = argv.includes('--url') ? argv[argv.indexOf('--url') + 1] : process.env.CBP_E2E_URL;
 const outDir = path.join(REPO_ROOT, 'test-results', 'master-tools');
 fs.mkdirSync(outDir, { recursive: true });
 const errors = [];
+let server = null;
+let baseUrl = explicitUrl;
+if (!explicitUrl) {
+  const port = await new Promise((resolve, reject) => { const s = net.createServer(); s.once('error', reject); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); }); });
+  server = spawn(process.execPath, [path.join(REPO_ROOT, 'node_modules/vite/bin/vite.js'), 'preview', '--host', '127.0.0.1', '--port', String(port), '--strictPort'], { cwd: REPO_ROOT, stdio: 'ignore' });
+  process.on('exit', () => server?.kill('SIGTERM'));
+  baseUrl = `http://127.0.0.1:${port}/`;
+  const url = baseUrl, start = Date.now();
+  for (;;) { try { if ((await fetch(url)).ok) break; } catch {} if (Date.now() - start > 30_000) throw new Error('preview timeout'); await new Promise((r) => setTimeout(r, 150)); }
+}
 const chromiumCfg = await resolveChromium();
 const browser = await pw.launch({ executablePath: chromiumCfg.executablePath, args: chromiumCfg.args, env: chromiumCfg.env, headless: true });
 const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1, hasTouch: true });
@@ -194,4 +206,5 @@ try {
   process.exitCode = 1;
 } finally {
   await browser.close();
+  if (server) server.kill('SIGTERM');
 }

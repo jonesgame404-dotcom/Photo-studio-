@@ -2,7 +2,7 @@
   "name": "city-builder-pro",
   "version": "0.2.0",
   "private": true,
-  "description": "CITY BUILDER PRO \u2014 3D city-building and management simulation for Android (landscape) and WebGL2, with a deterministic, engine-independent simulation core.",
+  "description": "CITY BUILDER PRO — 3D city-building and management simulation for Android (landscape) and WebGL2, with a deterministic, engine-independent simulation core.",
   "type": "module",
   "engines": {
     "node": ">=20"
@@ -19,7 +19,7 @@
     "bench": "node scripts/run-suite.mjs perf",
     "android:assets": "npm run build && node scripts/sync-android-assets.mjs",
     "android:apk": "node scripts/build-apk.mjs",
-    "verify": "npm run typecheck && npm run test && npm run build && npm run test:e2e && npm run test:assets3d && npm run test:realism",
+    "verify": "npm run typecheck && npm run test && npm run build && npm run test:e2e && npm run test:assets3d && npm run test:assets-online && npm run test:realism && npm run test:master-tools",
     "chromium:check": "node scripts/setup-headless-chromium.mjs --check",
     "android:toolchain": "node scripts/fetch-android-toolchain.mjs",
     "verify:apk": "node scripts/build-apk.mjs --skip-web-build --deep && node scripts/verify-apk.mjs dist-apk/city-builder-pro-0.2.0-debug.apk --self-test",
@@ -27,11 +27,14 @@
     "apk:serve": "node scripts/serve-apk.mjs",
     "check:compat": "node scripts/check-web-compat.mjs",
     "test:assets3d": "node tests/e2e/assets3d-smoke.mjs",
+    "test:assets-online": "node tests/e2e/asset-library-online.mjs",
     "test:realism": "node tests/e2e/realism-smoke.mjs",
     "test:master-tools": "node tests/e2e/master-tools-smoke.mjs"
   },
   "dependencies": {
     "3d-tiles-renderer": "^0.5.4",
+    "fflate": "^0.8.4",
+    "meshoptimizer": "^0.25.0",
     "three": "^0.180.0"
   },
   "devDependencies": {

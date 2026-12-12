@@ -1,10 +1,11 @@
 import { clamp } from '../sim/core/math';
 import { sampleHeight } from '../sim/world/terrain';
+import { nearestRoadEdge } from '../sim/roads/graph';
 import type { GameWorld } from '../sim/world/world';
 import type { CityRenderer } from '../render/cityRenderer';
 import type { AssetLibrary } from '../assets3d/library';
 import {
-  DEFAULT_MODEL_SNAP, cloneModel, groundY, resolveModelSnap,
+  DEFAULT_MODEL_SNAP, cloneModel, groundY, obbOverlaps, resolveModelSnap,
   type ModelSnapOptions, type PlacedModel,
 } from '../realism/customModels';
 
@@ -46,17 +47,20 @@ export class ModelTool {
     const def = this.h.library().get(assetId);
     if (!def) throw new Error(`Unknown asset ${assetId}`);
     await this.h.library().loadTemplate(assetId);
-    const sc = def.scalable ? scale : 1;
+    const requested = scale === 1 && def.defaultScale !== undefined ? def.defaultScale : scale;
+    const sc = def.scalable ? requested : 1;
+    const ry = rotY === 0 && def.defaultRotY !== undefined ? def.defaultRotY : rotY;
     const snap = useSnap
-      ? resolveModelSnap(w, x, z, rotY, def.footprint, sc, { ...this.snap, roadSnap: this.snap.roadSnap && def.roadOriented })
-      : { x, z, rotY };
-    const err = this.placementError(assetId, snap.x, snap.z, this.placeElev);
+      ? resolveModelSnap(w, x, z, ry, def.footprint, sc, { ...this.snap, roadSnap: this.snap.roadSnap && def.roadOriented })
+      : { x, z, rotY: ry };
+    const err = this.placementError(assetId, snap.x, snap.z, this.placeElev, snap.rotY, sc);
     if (err) throw new Error(err);
     const m = w.customModels.add({
       assetId, x: snap.x, z: snap.z, y: groundY(w, snap.x, snap.z, this.placeElev),
       rotY: snap.rotY, scale: sc, elevOffset: this.placeElev, placedTick: w.tick,
     });
     w.version++;
+    void this.h.library().touchUsed(assetId);
     return m;
   }
 
@@ -69,8 +73,9 @@ export class ModelTool {
     this.replacingId = null;
     this.placingAssetId = assetId;
     this.mode = 'placing';
-    if (!def.scalable) this.placeScale = 1;
-    this.placeElev = 0;
+    this.placeScale = def.scalable ? (def.defaultScale ?? 1) : 1;
+    this.placeRotY = def.defaultRotY ?? 0;
+    this.placeElev = def.defaultElev ?? 0;
     await this.h.renderer().customModelView.setGhost(assetId);
     if (this.lastHover) this.hover(this.lastHover.x, this.lastHover.y);
     this.h.changed();
@@ -142,12 +147,12 @@ export class ModelTool {
   }
 
   /** Validates terrain/water/slope for the ghost or a dragged model. */
-  placementError(assetId: string, x: number, z: number, elevOffset: number): string | null {
+  placementError(assetId: string, x: number, z: number, elevOffset: number, rotY = 0, scale = 1, ignoreId?: number): string | null {
     if (Math.abs(x) > 576 || Math.abs(z) > 576) return 'Outside city limits';
     const w = this.h.world();
     const def = this.h.library().get(assetId);
     const cat = def?.category ?? '';
-    const exempt = cat === 'bridges' || cat === 'trees' || cat === 'plants' || elevOffset > 0.5;
+    const exempt = cat === 'bridges' || cat === 'trees' || cat === 'plants' || cat === 'rivers' || cat === 'lakes' || cat === 'waterfalls' || cat === 'beaches' || elevOffset > 0.5;
     const h = sampleHeight(w.terrain, x, z);
     if (!exempt && h < w.terrain.seaLevel + 0.4) return 'Cannot place on water — raise elevation or use a bridge';
     if (!exempt) {
@@ -155,6 +160,20 @@ export class ModelTool {
       const dx = Math.abs(sampleHeight(w.terrain, x + s, z) - sampleHeight(w.terrain, x - s, z)) / (2 * s);
       const dz = Math.abs(sampleHeight(w.terrain, x, z + s) - sampleHeight(w.terrain, x, z - s)) / (2 * s);
       if (Math.max(dx, dz) > 0.65) return 'Slope too steep — flatten terrain or raise elevation';
+    }
+    if (def?.collision === 'solid' && elevOffset < 4) {
+      const width = def.footprint[0] * scale, depth = def.footprint[1] * scale;
+      const near = nearestRoadEdge(w.roads, { x, z }, 60);
+      if (near && near.dist < 6 + Math.min(width, depth) * 0.35) return 'Blocks road clearance — use Road snap, move back, or raise elevation above 4 m';
+      const box = { x, z, width, depth, rotY };
+      for (const other of w.customModels.models.values()) {
+        if (other.id === ignoreId) continue;
+        const od = this.h.library().get(other.assetId);
+        if (od?.collision !== 'solid' || other.elevOffset >= 4) continue;
+        const vertical = Math.min(elevOffset + def.height * scale, other.elevOffset + od.height * other.scale) - Math.max(elevOffset, other.elevOffset);
+        if (vertical <= 0) continue;
+        if (obbOverlaps(box, { x: other.x, z: other.z, width: od.footprint[0] * other.scale, depth: od.footprint[1] * other.scale, rotY: other.rotY })) return `Overlaps ${od.name} — move or rotate the model`;
+      }
     }
     return null;
   }
@@ -170,7 +189,7 @@ export class ModelTool {
       ...this.snap, roadSnap: this.snap.roadSnap && (def?.roadOriented ?? true),
     });
     const y = groundY(w, snap.x, snap.z, this.placeElev);
-    const err = this.placementError(this.placingAssetId, snap.x, snap.z, this.placeElev);
+    const err = this.placementError(this.placingAssetId, snap.x, snap.z, this.placeElev, snap.rotY, this.placeScale);
     this.h.renderer().customModelView.moveGhost(snap.x, y, snap.z, snap.rotY, this.placeScale, !err);
   }
 
@@ -184,13 +203,14 @@ export class ModelTool {
       const snap = resolveModelSnap(w, g.x, g.z, this.placeRotY, def?.footprint ?? [10, 10], this.placeScale, {
         ...this.snap, roadSnap: this.snap.roadSnap && (def?.roadOriented ?? true),
       });
-      const err = this.placementError(this.placingAssetId, snap.x, snap.z, this.placeElev);
+      const err = this.placementError(this.placingAssetId, snap.x, snap.z, this.placeElev, snap.rotY, this.placeScale);
       if (err) { this.h.toast(err, 'warning'); return; }
       const m = w.customModels.add({
         assetId: this.placingAssetId, x: snap.x, z: snap.z, y: groundY(w, snap.x, snap.z, this.placeElev),
         rotY: snap.rotY, scale: this.placeScale, elevOffset: this.placeElev, placedTick: w.tick,
       });
       w.version++;
+      void this.h.library().touchUsed(this.placingAssetId);
       this.h.toast(`Placed ${def?.name ?? 'model'}.`, 'success', shiftKey || this.continuous ? 'Continuous placement on — tap to place another, Esc to finish.' : 'Drag to move · R/T rotate · inspector for scale & elevation.');
       if (shiftKey || this.continuous) { this.hover(localX, localY); this.h.changed(); }
       else this.select(m.id);
@@ -226,7 +246,7 @@ export class ModelTool {
     const snap = resolveModelSnap(w, g.x, g.z, cur.rotY, def?.footprint ?? [10, 10], cur.scale, {
       ...this.snap, roadSnap: this.snap.roadSnap && (def?.roadOriented ?? true),
     });
-    const err = this.placementError(cur.assetId, snap.x, snap.z, cur.elevOffset);
+    const err = this.placementError(cur.assetId, snap.x, snap.z, cur.elevOffset, snap.rotY, cur.scale, cur.id);
     if (err) return; // hold last valid position
     this.dragMoved = true;
     w.customModels.previewTransform(this.selectedId, { x: snap.x, z: snap.z, rotY: snap.rotY, y: groundY(w, snap.x, snap.z, cur.elevOffset) });

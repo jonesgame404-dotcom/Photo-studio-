@@ -27,15 +27,15 @@ import { DialogManager } from '../ui/dialogs';
 import type { TaxRates } from '../sim/economy/economy';
 import { ModelTool } from './modelTool';
 import { AssetStudio } from '../ui/assetStudio';
-import type { AssetCategory } from '../assets3d/catalog';
+import type { CategoryFilter } from '../assets3d/catalog';
 import { groundY } from '../realism/customModels';
 import { sanitizeEnvironmentConfig, validateGeoSelection, type GeoSelection } from '../tiles/environmentConfig';
 import { esc } from '../ui/icons';
 
 interface AndroidSaveBridge {
-  beginExport(filename: string, mime: string, totalChunks: number): string;
-  writeExportChunk(txId: string, index: number, chunk: string): void;
-  finishExport(txId: string): void;
+  beginExport(token: string, filename: string, mime: string, totalChunks: number): string;
+  writeExportChunk(token: string, txId: string, index: number, chunk: string): void;
+  finishExport(token: string, txId: string): void;
 }
 
 const HUD_EXACT = new Set([
@@ -45,13 +45,14 @@ const HUD_EXACT = new Set([
   'tool-finish', 'tool-cancel', 'tool-inspect', 'pal-collapse', 'pal-expand', 'pal-close',
   'asset-close', 'asset-import', 'asset-continuous', 'asset-paste', 'asset-focus', 'asset-deselect',
   'asset-move-hint', 'asset-copy', 'asset-duplicate', 'asset-replace', 'asset-info', 'asset-delete',
-  'asset-cancel-replace', 'env-open', 'conn-confirm', 'conn-cancel', 'conn-avoid-water', 'terr-use-target',
+  'asset-cancel-replace', 'asset-save-custom', 'env-open', 'conn-confirm', 'conn-cancel', 'conn-avoid-water', 'terr-use-target',
 ]);
 const HUD_PREFIX = [
   'pal:', 'drawer:', 'speed:', 'road-class:', 'road-mode:', 'elev:', 'snap:', 'par-n:', 'par-gap:',
   'grid-r:', 'grid-c:', 'rb-r:', 'zone-type:', 'zone-brush:', 'brush-size:', 'build-cat:', 'build-def:',
   'b-angle:', 'infra-kind:', 'tr-mode:', 'terr-tool:', 'terr-falloff:', 'conn-kind:', 'conn-style:', 'unlock-idx:', 'overlay:',
   'asset-cat:', 'asset-pick:', 'asset-snap:', 'asset-rot:', 'asset-scale:', 'asset-elev:',
+  'asset-tab:', 'asset-online:', 'asset-dl:', 'asset-mgr:', 'asset-view:', 'asset-archive:',
 ];
 const PANEL_EXACT = new Set([
   'focus-sel', 'close-inspector', 'close-drawer', 'b-upgrade', 'b-rot-cw', 'b-rot-ccw', 'b-repair', 'b-demolish', 'b-move', 'b-duplicate', 'b-copy', 'b-replace', 'b-replace-def',
@@ -172,8 +173,17 @@ export class AppController {
       tool: () => this.modelTool,
       onAction: (a, el) => this.onHudAction(a, el),
       onOpenEnvironment: () => this.openEnvironmentDialog(),
-      onImportFiles: (files) => { void this.importAssetFiles(files); },
+      placedModels: () => Array.from(this.world.customModels.models.values()),
+      onAssetReady: (def, place) => {
+        if (!place) return;
+        if (this.modelTool.replacingId !== null) void this.modelTool.applyReplacement(def.id).then(() => this.assetStudio.renderAll());
+        else { void this.modelTool.beginPlace(def.id); this.assetStudio.renderAll(); }
+      },
+      toast: (m, k, d) => this.hud.toast(m, k ?? 'info', d),
     });
+    this.renderer.customModelView.onMissingAssets = (ids) => {
+      this.hud.toast(`${ids.length} placed 3D asset${ids.length === 1 ? ' is' : 's are'} missing or unreadable.`, 'warning', `${ids.slice(0, 3).join(', ')} — open Asset Studio → Manager to replace or re-import.`);
+    };
     // Asset Studio lives outside #hud so it keeps its own scroll/search state; route its actions too.
     const routeStudio = (e: Event) => {
       const el = (e.target as HTMLElement).closest<HTMLElement>('[data-act]');
@@ -185,6 +195,23 @@ export class AppController {
     this.assetStudio.inspector.addEventListener('click', routeStudio);
     document.addEventListener('visibilitychange', this.onVisibilityTrim);
     window.addEventListener('pagehide', this.onPageHideTrim);
+
+    this.viewport.addEventListener('dragover', (e) => {
+      if (e.dataTransfer?.types.includes('application/x-cbp-asset')) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; }
+    });
+    this.viewport.addEventListener('drop', (e) => {
+      const id = e.dataTransfer?.getData('application/x-cbp-asset');
+      if (!id || !this.renderer.assetLibrary.get(id)) return;
+      e.preventDefault();
+      const rect = this.viewport.getBoundingClientRect();
+      const g = this.renderer.screenToGroundLocal(e.clientX - rect.left, e.clientY - rect.top, this.world);
+      if (!g) return;
+      const def = this.renderer.assetLibrary.get(id)!;
+      this.modelTool.placeElev = def.defaultElev ?? 0;
+      void this.modelTool.placeAt(id, g.x, g.z, def.defaultRotY ?? 0, def.defaultScale ?? 1, true).then((m) => {
+        this.modelTool.select(m.id); this.hud.toast(`Placed ${def.name}.`, 'success');
+      }).catch((err) => this.hud.toast('Cannot place dropped model', 'warning', err instanceof Error ? err.message : String(err)));
+    });
 
     this.panels = new SidePanels(
       mount,
@@ -379,10 +406,11 @@ export class AppController {
         // UTF-16 slicing can never split a surrogate pair across bridge messages.
         const CHUNK = 49152;
         const total = Math.max(1, Math.ceil(text.length / CHUNK));
-        const tx = bridge.beginExport(filename, 'text/plain', total);
+        const token = window.__cbpNativeToken?.() ?? '';
+        const tx = bridge.beginExport(token, filename, 'text/plain', total);
         if (!tx) throw new Error('Android export bridge is busy.');
-        for (let i = 0; i < total; i++) bridge.writeExportChunk(tx, i, text.slice(i * CHUNK, (i + 1) * CHUNK));
-        bridge.finishExport(tx);
+        for (let i = 0; i < total; i++) bridge.writeExportChunk(token, tx, i, text.slice(i * CHUNK, (i + 1) * CHUNK));
+        bridge.finishExport(token, tx);
         this.hud.toast('Choose where to save your .cbpsave file.', 'info');
         return;
       }
@@ -619,6 +647,14 @@ export class AppController {
       }
       case 'asset-cancel-replace': this.modelTool.cancel(); this.assetStudio.renderAll(); return;
       case 'asset-info': this.assetStudio.toggleDetails(); return;
+      case 'asset-save-custom': {
+        const m = this.modelTool.selected;
+        if (m) void this.renderer.assetLibrary.saveCustomPreset(m).then((def) => {
+          this.hud.toast(`Saved custom asset: ${def.name}`, 'success', 'Reusable scale, rotation and elevation preset added to My Assets → Custom.');
+          this.assetStudio.renderAll();
+        }).catch((e) => this.hud.toast('Could not save custom asset', 'danger', e instanceof Error ? e.message : String(e)));
+        return;
+      }
       case 'asset-deselect': this.modelTool.select(null); return;
       case 'asset-focus': { const m = this.modelTool.selected; if (m) this.renderer.focusOn(m.x, m.z, Math.min(this.renderer.distance, 120)); return; }
       case 'asset-move-hint': this.hud.toast('Drag the selected model with one finger or left mouse. Two fingers pan/zoom; R/T rotate.', 'info'); return;
@@ -669,7 +705,8 @@ export class AppController {
       default: break;
     }
 
-    if (act.startsWith('asset-cat:')) { this.assetStudio.setCategory(arg(act) as AssetCategory | 'all' | 'imported'); return; }
+    if (/^asset-(tab|online|dl|mgr|view|archive):/.test(act)) { void this.assetStudio.handleAction(act); return; }
+    if (act.startsWith('asset-cat:')) { this.assetStudio.setCategory(arg(act) as CategoryFilter); return; }
     else if (act.startsWith('asset-pick:')) {
       const id = arg(act);
       if (this.modelTool.replacingId !== null) { void this.modelTool.applyReplacement(id).then(() => this.assetStudio.renderAll()); }
@@ -1152,23 +1189,6 @@ export class AppController {
     this.hud.update(true, this.renderer.stats, this.panels.tab);
   }
 
-  private async importAssetFiles(files: FileList): Promise<void> {
-    const list = Array.from(files);
-    const mtl = list.find((f) => f.name.toLowerCase().endsWith('.mtl'));
-    const models = list.filter((f) => !f.name.toLowerCase().endsWith('.mtl'));
-    if (!models.length) { this.hud.toast('Select a .glb, .gltf, .fbx or .obj file (optional .mtl alongside OBJ).', 'warning'); return; }
-    try {
-      const mtlBuffer = mtl ? await mtl.arrayBuffer() : undefined;
-      for (const f of models) {
-        const buffer = await f.arrayBuffer();
-        const def = await this.renderer.assetLibrary.importFile({ name: f.name, buffer, mtlBuffer });
-        this.hud.toast(`Imported ${def.name} (${def.format.toUpperCase()}).`, 'success', 'Saved locally in IndexedDB · LOD0/1/2 generated.');
-      }
-      this.assetStudio.setCategory('imported');
-    } catch (err) {
-      this.hud.toast('Model import failed', 'danger', err instanceof Error ? err.message : String(err));
-    }
-  }
 
   private openEnvironmentDialog(): void {
     this.dialogs.envTab = this.world.environment.provider === 'ogc' ? 'ogc' : 'google';
@@ -1241,6 +1261,7 @@ export class AppController {
         librarySize: this.renderer.assetLibrary.list().length,
         cc0Loaded: this.renderer.assetLibrary.cc0Loaded,
         instancedModels: this.renderer.customModelView.instancedModels,
+        animatedModels: this.renderer.customModelView.animatedModels,
         occlusionSupported: this.renderer.occlusionCuller.supported,
         occlusionEnabled: this.renderer.occlusionCuller.enabled,
       },
@@ -1260,6 +1281,7 @@ export class AppController {
 
   /** Hardware/Android Back & Esc share exact semantics; returns true when UI consumed it. */
   handleBack(): boolean {
+    if (this.assetStudio.preview.isOpen) { this.assetStudio.preview.close(); return true; }
     if (this.dialogs.back()) { this.hud.invalidate(); return true; }
     if (this.modelTool.cancel()) return true;
     if (this.disasterAim) { this.disasterAim = null; this.panels.invalidate(); return true; }

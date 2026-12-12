@@ -2,7 +2,7 @@
 
 An offline, single-player **3D city-building & management simulation** for **WebGL2 browsers** and **Android (landscape)**.
 
-The simulation core is deterministic, engine-independent TypeScript. Rendering is procedural low-poly 3D built on **Three.js (r180)** — no downloaded art assets, no backend, no accounts, no ads, no telemetry, and no in-app purchases. The Android APK does **not** request `INTERNET` or broad storage permissions.
+The simulation core is deterministic, engine-independent TypeScript. Rendering uses **Three.js (r180)** with original procedural PBR models plus an optional local/online **Asset Studio**. There is no game backend, account requirement, advertising, app telemetry, or in-app purchase. Core gameplay and saves work offline. Only user-initiated online catalog/provider/viewer actions use the network; Android declares `INTERNET` for those actions and never requests broad storage access.
 
 > **Scope & honesty note.** CITY BUILDER PRO is an original, stylized city builder inspired by the genre — it is **not** a *Cities: Skylines II* port, asset match, or feature-parity claim. See [Verification status](#verification-status) for exactly what has and has not been tested.
 
@@ -13,7 +13,7 @@ The simulation core is deterministic, engine-independent TypeScript. Rendering i
 **Direct APK download (v0.2.0-debug, Android 7.0+ / minSdk 24):**
 `https://raw.githubusercontent.com/jonesgame404-dotcom/Photo-studio-/v0.2.0-debug/releases/v0.2.0-debug/city-builder-pro-0.2.0-debug.apk`
 
-SHA-256: `54c7c9e308c89a1ce88ae342c14a070ca040fdb4274e2bbf63e5bf1d947ff9d4` (same debug signer as v0.1.x, so it installs as an in-place update). Includes the A→B Connection Studio, building Move/Duplicate/Replace, touch long-press, terrain/district tools, and goods/transit fixes.
+SHA-256: `54c7c9e308c89a1ce88ae342c14a070ca040fdb4274e2bbf63e5bf1d947ff9d4` (same debug signer as v0.1.x, so it installs as an in-place update). Includes the A→B Connection Studio, building Move/Duplicate/Replace, touch long-press, terrain/district tools, and goods/transit fixes. **This published v0.2.0 APK predates the four-workspace Asset Studio; build the current branch with `npm run android:apk` for that unreleased update.**
 
 Signature-verified debug builds live under **`releases/<tag>/`** alongside their `.sha256`, `.verify.json` and build report, and are indexed on the **[GitHub Releases page](../../releases)**. Debug builds are **pre-releases**: allow *Install unknown apps* for your browser/Files app when Android prompts you. Verify the SHA-256 shown in the release notes / `.sha256` asset after downloading.
 
@@ -35,7 +35,7 @@ npm run build        # tsc --noEmit + vite build -> dist/
 npm run preview      # serves dist/ on port 4173
 ```
 
-Everything runs locally. Saves live in your browser's IndexedDB; nothing leaves the device unless you export a `.cbpsave` file yourself.
+The simulation, saves, imported models, and downloaded assets live locally in IndexedDB. Nothing is uploaded by the app. Opening **Online Library**, downloading a model, or launching a Sketchfab viewer contacts only that provider; `.cbpsave` export remains entirely user-controlled.
 
 ## Gameplay overview
 
@@ -51,6 +51,30 @@ Everything runs locally. Saves live in your browser's IndexedDB; nothing leaves 
 - **24 data overlays** (power, water, traffic, transit, population, education, health, crime, fire, air/soil, noise, land value, jobs, happiness, density, zones, …) with neutral daylight analytical lighting, plus underground utilities, zone-cell and chunk-grid views.
 - **Persistence** — 3 manual slots, quicksave, 2 rotating autosaves, and portable **`.cbpsave`** export/import (gzip + base64 envelope with SHA-256 integrity & schema versioning).
 - **Resilience** — automatic pause + banner on WebGL context loss and clean GPU-resource recovery on restore; adaptive render scale to hold frame rate; hidden-tab/background autosave; unread-alert preservation across background UI refreshes.
+
+## Asset Studio (local, online & Manager)
+
+Open **3D Assets** for four workspaces:
+
+- **My Assets** — search/filter all **49 city categories**, orbit a real textured/clay 3D preview, inspect triangles/LODs/dimensions/materials/license, then click **Place** or drag a card onto the map. Scale, rotation, elevation, road/grid/angle snap, multi-place, Move/Duplicate/Replace, and **Save custom** presets apply to gameplay.
+- **Online Library** — city-first discovery across buildings, infrastructure, vehicles, environment, and props. **Poly Haven** resolves its live official file manifest; **KayKit** ships 238 URI-verified models from three official CC0 packs pinned to Git commits. Multi-file glTF + `.bin` + textures are MD5-checked where supplied and packed into one self-contained GLB before storage. Streams support pause/resume with exact HTTP `Range` requests during the app session.
+- **Manager** — downloaded/imported/custom/favorite/recent/duplicate views, IndexedDB and quota usage, favorites, rename, re-preview/place, in-use deletion protection, unused cleanup, and missing-placed-asset warnings. Legacy imports remain honestly marked **Unverified — user supplied**; their content hashes are backfilled locally.
+- **Sources** — an explicit capability matrix, not fake “download” buttons:
+
+| Source | Supported flow |
+| --- | --- |
+| Poly Haven | Anonymous official API + direct CC0 glTF downloads |
+| KayKit (Kay Lousberg) | Anonymous direct CC0 glTF from commit-pinned official GitHub repositories |
+| Kenney / Quaternius | Official free-pack link, then user-downloaded **ZIP batch import** (no guessed modal/private endpoint) |
+| Sketchfab | Anonymous metadata search + official embedded viewer; archive download requires Sketchfab sign-in/OAuth |
+| CGTrader | Browse/model-page link-out; downloads are account/license controlled |
+| Mint3D / Vinish | Marked unavailable: official sites resolve to an eWallet and a venture firm, not model libraries |
+
+**Local & batch import:** `.glb`, multi-file `.gltf`/`.bin`/textures, binary/ASCII `.fbx`, `.obj` + `.mtl` + textures, and safe `.zip` packs. ZIP slip paths are rejected, `../` companion references inside an archive resolve safely, and missing/truncated dependencies fail with a readable error. glTF animation clips play both in the inspector and on placed city instances. Three meshopt-simplified LODs, 1024px active texture budget, LRU template eviction, instancing for repeated static assets, and rotated OBB/road-clearance placement keep imports playable.
+
+**Budgets:** 48 MB packed GLB / 2M triangles; 96 MB ZIP / 256 MB expanded archive; 64 MB per remote dependency; 28 cached templates; 3 prepared remote previews. KayKit cards intentionally say **Interactive 3D preview on demand** because repository pack art is not a truthful per-model thumbnail. A taxonomy category with no installed/provider matches shows an honest empty state and Import/Online actions rather than unrelated models. Interrupted-download resume is session-local (not durable across an app restart).
+
+See **[docs/ASSET_STUDIO.md](docs/ASSET_STUDIO.md)** for storage schema, provider trust boundaries, Android embed isolation, attribution handling, and verification commands.
 
 ## Controls
 
@@ -89,13 +113,14 @@ Keyboard shortcuts are ignored while typing in text fields.
 | --- | --- |
 | `npm run dev` / `npm run build` / `npm run preview` | Vite dev server / production build / preview |
 | `npm run typecheck` | Strict TypeScript check (`src/` + `tests/`) |
-| `npm test` | Fast unit + regression suites (13 files, 119 tests) |
+| `npm test` | Fast unit + regression suites (14 files, 136 tests) |
 | `npm run test:soak` | Multi-map deterministic soak (`CBP_SOAK_TICKS=1500` default; plains, river, coast) |
 | `npm run bench` | Simulation tick & tool-preview latency benchmark → `test-results/perf-bench.json` (`CBP_BENCH_REPORT_ONLY=1` disables timing floors on shared CI) |
 | `npm run chromium:check` | Verifies headless Chromium + WebGL2 (ANGLE/SwiftShader) availability |
 | `npm run test:e2e` | Builds `dist/` and runs the 15-step Playwright browser E2E (screenshots + `e2e-report.json`) |
-| `npm run test:master-tools` | Runs the 7-step A→B Connect / terrain / Move / long-press / History browser smoke against `CBP_E2E_URL` (default `http://127.0.0.1:5173`) |
-| `npm run verify` | `typecheck` → unit tests → `build` → `test:e2e` → Asset Studio/OGC → realism smoke |
+| `npm run test:master-tools` | Runs the 7-step A→B Connect / terrain / Move / long-press / History smoke against a temporary production preview (or `--url` / `CBP_E2E_URL`) |
+| `npm run test:assets-online` | 23-check production online/Manager/ZIP/animation/offline/landscape Asset Studio workflow |
+| `npm run verify` | `typecheck` → unit tests → `build` → `test:e2e` → Asset Studio/OGC → online Asset Studio → realism → master tools |
 | `npm run android:toolchain` | Fetches & SHA-256-verifies the pinned CLI Android toolchain into `.cache/android-toolchain` |
 | `npm run android:assets` | Builds the web app and stages offline assets into `android/app/build/assets` |
 | `npm run android:apk` | Full debug APK build (web build + Java + DEX + pack + sign + verify) → `dist-apk/` |
@@ -105,7 +130,7 @@ Keyboard shortcuts are ignored while typing in text fields.
 
 ## Android APK (no Gradle / Android SDK required)
 
-The Android shell is a small dependency-free `MainActivity` (`com.citybuilderpro.app`, **minSdk 24 / targetSdk 34**, `sensorLandscape`, `VIBRATE` only) that loads the bundled web app offline from `https://appassets.androidplatform.net/index.html` via `WebViewAssetLoader`-style asset serving. It wires hardware **Back**, `onPause` background saves, and **Storage Access Framework** export/import (request codes `4102` / `4101`) through a chunked JavaScript bridge.
+The Android shell is a small dependency-free `MainActivity` (`com.citybuilderpro.app`, **minSdk 24 / targetSdk 34**, `sensorLandscape`, `VIBRATE` + `INTERNET`) that loads the bundled web app offline from `https://appassets.androidplatform.net/index.html`. Internet is used only for user-initiated Asset Studio provider/viewer traffic. It wires hardware **Back**, `onPause` background saves, external HTTPS source links to the system browser, and multi-file **Storage Access Framework** import/export through a per-launch token-gated JavaScript bridge (request codes `4102` / `4101`). Third-party Sketchfab frames cannot read the app-frame token; third-party cookies are disabled, Safe Browsing is enabled, and broad storage/camera/mic/geolocation permissions are not granted.
 
 Because this project targets reproducible builds in restricted environments, `scripts/` implements the full APK pipeline directly:
 
@@ -178,19 +203,21 @@ Measured in the development sandbox (Linux x86-64, Node 22, headless Chromium **
 | Layer | Result |
 | --- | --- |
 | TypeScript | `tsc --noEmit` clean across `src/` and `tests/` |
-| Unit + regression | **119 / 119 passing** (13 Vitest files), including save/load parity, A→B obstacle detours & highway ramps, plateau/lake terrain, district undo, goods freight, building edit identity, atomic marquee undo, touch long-press, transit gateway/line-delete/load rider integrity and water T-junction topology |
+| Unit + regression | **136 / 136 passing** (14 Vitest files), including save/load parity, A→B obstacle detours & highway ramps, plateau/lake terrain, district undo, goods freight, building edit identity, atomic marquee undo, touch long-press, transit gateway/line-delete/load rider integrity and water T-junction topology |
 | Deterministic soak | **3 maps × 1,500 ticks** (plains, river, coast): twin-run digest parity, disasters + mid-run edits/undo/redo, export→import→continue twin parity, integrity & vehicle-pool bounds — all passing |
 | Performance bench | ~**350 ticks/sec** on a populated town (p50 ≈ 2.7 ms, p99 ≈ 4.7 ms per tick), ~3,250 road previews/sec — recorded in `test-results/perf-bench.json` (hardware-dependent, not a guarantee) |
 | Browser E2E | **15 / 15 steps passing** against the production `dist/` build: menu/button audit, new-city dialog, speed keys, mouse road chain + exact-cent undo/redo, touch pinch/twist, city growth, inspector repair & upgrade, all 24 overlays, unread alerts, save/rename/export/reload/import/tamper-reject, WebGL context loss & restore, phone landscape & portrait — **0 console errors, 0 page errors, 0 WebGL warnings** |
+| Online Asset Studio browser E2E | **23 / 23 checks passing** (`tests/e2e/asset-library-online.mjs`): real WebGL previews/stats, HTML5 drag-to-map, byte-exact official KayKit glTF→GLB→gameplay, animated live-renderer playback, attribution-safe dedup, custom presets, Manager layout/protection, ZIP companions, zero-network IndexedDB restore, missing-asset warnings, eight truthful sources, official Sketchfab embed, Android landscape, clean button/error audits |
 | Master-tool browser smoke | **7 / 7 steps passing** (`tests/e2e/master-tools-smoke.mjs`): drag & tap A→B review-before-commit, real obstacle detour + `Esc` no-spend cancel, terrain falloff/target controls, inspector Move with ID preservation, touch long-press selection, Construction History audit — 0 console/page errors |
-| Android debug APK (`v0.2.0-debug`, versionCode 5) | **56 checks PASS (`--deep`)** — ECJ compile, DEX, `aapt2` badging, v1+v2+v3 signatures, AOSP v2/v3 digests, OpenSSL CMS, **official Google `apksigner verify`**, androguard deep DEX disassembly, `apktool` resource/manifest decode, `dist/` asset parity, reproducible SHA-256; verifier self-test rejects flipped JS bytes and corrupted signing blocks |
+| Working-tree Android debug APK (`0.2.0`, versionCode 5; unreleased) | **56 checks PASS (`--deep`)** — ECJ compile, DEX, `aapt2` badging, v1+v2+v3 signatures, AOSP v2/v3 digests, OpenSSL CMS, **official Google `apksigner verify`**, androguard deep DEX disassembly, `apktool` resource/manifest decode, `dist/` asset parity, recorded SHA-256; verifier self-test rejects flipped JS bytes and corrupted signing blocks |
 
 **Not yet verified / known limits:**
 
-- **`v0.2.0-debug` packages this update** (56 deep checks + tamper self-test passing), but it has **not yet been installed on a physical Android device**; touch feel and WebView performance still need on-device validation.
+- The published **`v0.2.0-debug`** APK predates Asset Studio. The working-tree APK passes static/signature/DEX verification, but **neither version has been installed on a physical Android device in this session**; touch feel, real provider networking, SAF multi-file import, and WebView performance still need on-device validation.
 - **Remaining simulation depth:** transit is still single-line per trip (no timed multi-line transfer ticketing), and cargo-rail export / regional tourism economies are basic rather than full reservation marketplaces.
 - **No physical Android device run yet** (`physicalDeviceTested: false` in `dist-apk/build-report-debug.json`). WebView runtime, SAF flows, and touch feel should be validated on real hardware before a store release.
 - Signing and verification use **Google's official `apksigner.jar` (Build-Tools 34.0.0)** fetched via the pinned npm `@postar/apktool-node@0.3.4` tarball (`npm run android:toolchain`). The standalone `zipalign` binary is not installed; STORED-entry 4-byte alignment is instead enforced by `scripts/apk-pack.py` and asserted by the verifier.
+- The online Asset Studio E2E uses routed Poly Haven/Sketchfab API responses and **byte-exact official KayKit fixtures** so results are deterministic. Unrestricted live Poly Haven downloads were not exercised in this host-restricted sandbox; verify them once in a normal browser/device network.
 - Headless E2E uses **software rendering (SwiftShader)**, so its frame rates (≈17–33 fps under adaptive scale) are a CPU-rendering floor, not representative of real GPUs.
 - The GitHub Actions workflow in `.github/workflows/ci.yml` is provided for hosted runners; it was not executed from this sandbox.
 
@@ -202,7 +229,8 @@ src/sim/          Deterministic, engine-independent simulation (roads, traffic, 
 src/render/       Three.js renderer (chunked terrain, instanced buildings/roads/infra, overlays, camera)
 src/input/        Unified mouse / touch / keyboard input router
 src/app/          Tool state machine, controller, Android bridge, lifecycle & context-loss handling
-src/ui/           HUD, palettes, inspector, dialogs, minimap, icons
+src/assets3d/     49-category catalog, PBR builders, verified providers, GLB/ZIP packaging, IndexedDB
+src/ui/           HUD, Asset Studio + 3D inspector, palettes, dialogs, minimap, icons
 src/persistence/  Checksummed two-phase SaveManager + autosave + .cbpsave export/import
 android/          Dependency-free Android WebView shell (Java + resources + manifest)
 scripts/          Pinned Android CLI toolchain, APK pack/sign/verify, headless Chromium setup
