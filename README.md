@@ -10,10 +10,10 @@ The simulation core is deterministic, engine-independent TypeScript. Rendering u
 
 ## Download the Android APK
 
-**Direct APK download (v0.2.0-debug, Android 7.0+ / minSdk 24):**
-`https://raw.githubusercontent.com/jonesgame404-dotcom/Photo-studio-/v0.2.0-debug/releases/v0.2.0-debug/city-builder-pro-0.2.0-debug.apk`
+**Direct APK download (v0.3.0-debug, Android 7.0+ / minSdk 24):**
+`https://raw.githubusercontent.com/jonesgame404-dotcom/Photo-studio-/v0.3.0-debug/releases/v0.3.0-debug/city-builder-pro-0.3.0-debug.apk`
 
-SHA-256: `54c7c9e308c89a1ce88ae342c14a070ca040fdb4274e2bbf63e5bf1d947ff9d4` (same debug signer as v0.1.x, so it installs as an in-place update). Includes the A→B Connection Studio, building Move/Duplicate/Replace, touch long-press, terrain/district tools, and goods/transit fixes. **This published v0.2.0 APK predates the four-workspace Asset Studio; build the current branch with `npm run android:apk` for that unreleased update.**
+SHA-256: `bac652cff74f8dedf47061279998103d80e26202ffb55947aa2f1d8f9d084b2b` (same debug signer as v0.1.x/v0.2.0, so it installs as an in-place update). Includes the four-workspace Asset Studio, verified Poly Haven/KayKit downloads, interactive 3D previews, ZIP imports, Manager, offline asset restoration, and all v0.2.0 city-building tools.
 
 Signature-verified debug builds live under **`releases/<tag>/`** alongside their `.sha256`, `.verify.json` and build report, and are indexed on the **[GitHub Releases page](../../releases)**. Debug builds are **pre-releases**: allow *Install unknown apps* for your browser/Files app when Android prompts you. Verify the SHA-256 shown in the release notes / `.sha256` asset after downloading.
 
@@ -209,11 +209,11 @@ Measured in the development sandbox (Linux x86-64, Node 22, headless Chromium **
 | Browser E2E | **15 / 15 steps passing** against the production `dist/` build: menu/button audit, new-city dialog, speed keys, mouse road chain + exact-cent undo/redo, touch pinch/twist, city growth, inspector repair & upgrade, all 24 overlays, unread alerts, save/rename/export/reload/import/tamper-reject, WebGL context loss & restore, phone landscape & portrait — **0 console errors, 0 page errors, 0 WebGL warnings** |
 | Online Asset Studio browser E2E | **23 / 23 checks passing** (`tests/e2e/asset-library-online.mjs`): real WebGL previews/stats, HTML5 drag-to-map, byte-exact official KayKit glTF→GLB→gameplay, animated live-renderer playback, attribution-safe dedup, custom presets, Manager layout/protection, ZIP companions, zero-network IndexedDB restore, missing-asset warnings, eight truthful sources, official Sketchfab embed, Android landscape, clean button/error audits |
 | Master-tool browser smoke | **7 / 7 steps passing** (`tests/e2e/master-tools-smoke.mjs`): drag & tap A→B review-before-commit, real obstacle detour + `Esc` no-spend cancel, terrain falloff/target controls, inspector Move with ID preservation, touch long-press selection, Construction History audit — 0 console/page errors |
-| Working-tree Android debug APK (`0.2.0`, versionCode 5; unreleased) | **56 checks PASS (`--deep`)** — ECJ compile, DEX, `aapt2` badging, v1+v2+v3 signatures, AOSP v2/v3 digests, OpenSSL CMS, **official Google `apksigner verify`**, androguard deep DEX disassembly, `apktool` resource/manifest decode, `dist/` asset parity, recorded SHA-256; verifier self-test rejects flipped JS bytes and corrupted signing blocks |
+| Android debug APK (`v0.3.0-debug`, versionCode 6) | **56 checks PASS (`--deep`)** — ECJ compile, DEX, `aapt2` badging, v1+v2+v3 signatures, AOSP v2/v3 digests, OpenSSL CMS, **official Google `apksigner verify`**, androguard deep DEX disassembly, `apktool` resource/manifest decode, `dist/` asset parity, recorded SHA-256; verifier self-test rejects flipped JS bytes and corrupted signing blocks |
 
 **Not yet verified / known limits:**
 
-- The published **`v0.2.0-debug`** APK predates Asset Studio. The working-tree APK passes static/signature/DEX verification, but **neither version has been installed on a physical Android device in this session**; touch feel, real provider networking, SAF multi-file import, and WebView performance still need on-device validation.
+- **`v0.3.0-debug` packages Asset Studio** and passes static/signature/DEX verification, but it has **not yet been installed on a physical Android device in this session**; touch feel, real provider networking, SAF multi-file import, and WebView performance still need on-device validation.
 - **Remaining simulation depth:** transit is still single-line per trip (no timed multi-line transfer ticketing), and cargo-rail export / regional tourism economies are basic rather than full reservation marketplaces.
 - **No physical Android device run yet** (`physicalDeviceTested: false` in `dist-apk/build-report-debug.json`). WebView runtime, SAF flows, and touch feel should be validated on real hardware before a store release.
 - Signing and verification use **Google's official `apksigner.jar` (Build-Tools 34.0.0)** fetched via the pinned npm `@postar/apktool-node@0.3.4` tarball (`npm run android:toolchain`). The standalone `zipalign` binary is not installed; STORED-entry 4-byte alignment is instead enforced by `scripts/apk-pack.py` and asserted by the verifier.

@@ -490,8 +490,8 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String getAppInfo(String token) {
             if (!trustedBridgeCall(token)) return "";
-            String version = "0.2.0";
-            int code = 4;
+            String version = "0.3.0";
+            int code = 6;
             try {
                 PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
                 if (pi.versionName != null) version = pi.versionName;
