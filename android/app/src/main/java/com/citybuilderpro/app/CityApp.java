@@ -97,7 +97,7 @@ public class CityApp extends Application {
     }
 
     static String deviceReport(Context c, String body) {
-        return "City Builder Pro 0.1.3 (versionCode 4)\n"
+        return "City Builder Pro 0.2.0 (versionCode 5)\n"
                 + "Device: " + Build.MANUFACTURER + " " + Build.MODEL + " (SDK " + Build.VERSION.SDK_INT + ")\n"
                 + "WebView: " + webViewInfo(c) + "\n"
                 + "Boot steps reached:\n" + (readTrace(c) == null ? "(none)" : readTrace(c))

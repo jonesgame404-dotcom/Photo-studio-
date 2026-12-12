@@ -5,8 +5,8 @@
     "minSdk": 24,
     "targetSdk": 34,
     "package": "com.citybuilderpro.app",
-    "versionName": "0.1.3",
-    "versionCode": 4
+    "versionName": "0.2.0",
+    "versionCode": 5
   },
   "artifacts": {
     "androidJar": {

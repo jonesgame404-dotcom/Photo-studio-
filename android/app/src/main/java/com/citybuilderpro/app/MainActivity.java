@@ -446,7 +446,7 @@ public class MainActivity extends Activity {
     public final class SaveBridge {
         @JavascriptInterface
         public String getAppInfo() {
-            String version = "0.1.3";
+            String version = "0.2.0";
             int code = 4;
             try {
                 PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);

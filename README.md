@@ -10,10 +10,10 @@ The simulation core is deterministic, engine-independent TypeScript. Rendering i
 
 ## Download the Android APK
 
-**Direct APK download (v0.1.3-debug, Android 7.0+ / minSdk 24):**
-`https://raw.githubusercontent.com/jonesgame404-dotcom/Photo-studio-/v0.1.3-debug/releases/v0.1.3-debug/city-builder-pro-0.1.3-debug.apk`
+**Direct APK download (v0.2.0-debug, Android 7.0+ / minSdk 24):**
+`https://raw.githubusercontent.com/jonesgame404-dotcom/Photo-studio-/v0.2.0-debug/releases/v0.2.0-debug/city-builder-pro-0.2.0-debug.apk`
 
-SHA-256: `80497e97e0654d51d41fcc739d2e3f9a345cac033d2b5f759dad516801b90a56` (same debug signer as v0.1.x, so it installs as an in-place update).
+SHA-256: `54c7c9e308c89a1ce88ae342c14a070ca040fdb4274e2bbf63e5bf1d947ff9d4` (same debug signer as v0.1.x, so it installs as an in-place update). Includes the A→B Connection Studio, building Move/Duplicate/Replace, touch long-press, terrain/district tools, and goods/transit fixes.
 
 Signature-verified debug builds live under **`releases/<tag>/`** alongside their `.sha256`, `.verify.json` and build report, and are indexed on the **[GitHub Releases page](../../releases)**. Debug builds are **pre-releases**: allow *Install unknown apps* for your browser/Files app when Android prompts you. Verify the SHA-256 shown in the release notes / `.sha256` asset after downloading.
 
@@ -183,11 +183,11 @@ Measured in the development sandbox (Linux x86-64, Node 22, headless Chromium **
 | Performance bench | ~**350 ticks/sec** on a populated town (p50 ≈ 2.7 ms, p99 ≈ 4.7 ms per tick), ~3,250 road previews/sec — recorded in `test-results/perf-bench.json` (hardware-dependent, not a guarantee) |
 | Browser E2E | **15 / 15 steps passing** against the production `dist/` build: menu/button audit, new-city dialog, speed keys, mouse road chain + exact-cent undo/redo, touch pinch/twist, city growth, inspector repair & upgrade, all 24 overlays, unread alerts, save/rename/export/reload/import/tamper-reject, WebGL context loss & restore, phone landscape & portrait — **0 console errors, 0 page errors, 0 WebGL warnings** |
 | Master-tool browser smoke | **7 / 7 steps passing** (`tests/e2e/master-tools-smoke.mjs`): drag & tap A→B review-before-commit, real obstacle detour + `Esc` no-spend cancel, terrain falloff/target controls, inspector Move with ID preservation, touch long-press selection, Construction History audit — 0 console/page errors |
-| Android debug APK (`v0.1.3-debug`, predates this update) | **56 checks PASS (`--deep`)** — ECJ compile, DEX, `aapt2` badging, v1+v2+v3 signatures, AOSP v2/v3 digests, OpenSSL CMS, **official Google `apksigner verify`**, androguard deep DEX disassembly, `apktool` resource/manifest decode, `dist/` asset parity, reproducible SHA-256; verifier self-test rejects flipped JS bytes and corrupted signing blocks |
+| Android debug APK (`v0.2.0-debug`, versionCode 5) | **56 checks PASS (`--deep`)** — ECJ compile, DEX, `aapt2` badging, v1+v2+v3 signatures, AOSP v2/v3 digests, OpenSSL CMS, **official Google `apksigner verify`**, androguard deep DEX disassembly, `apktool` resource/manifest decode, `dist/` asset parity, reproducible SHA-256; verifier self-test rejects flipped JS bytes and corrupted signing blocks |
 
 **Not yet verified / known limits:**
 
-- **APK not yet rebuilt for this update.** The signed `v0.1.3-debug` APK predates the A→B Connection Studio, building editing and transit/goods fixes above; those are verified in browsers/unit tests only until a new APK is packaged.
+- **`v0.2.0-debug` packages this update** (56 deep checks + tamper self-test passing), but it has **not yet been installed on a physical Android device**; touch feel and WebView performance still need on-device validation.
 - **Remaining simulation depth:** transit is still single-line per trip (no timed multi-line transfer ticketing), and cargo-rail export / regional tourism economies are basic rather than full reservation marketplaces.
 - **No physical Android device run yet** (`physicalDeviceTested: false` in `dist-apk/build-report-debug.json`). WebView runtime, SAF flows, and touch feel should be validated on real hardware before a store release.
 - Signing and verification use **Google's official `apksigner.jar` (Build-Tools 34.0.0)** fetched via the pinned npm `@postar/apktool-node@0.3.4` tarball (`npm run android:toolchain`). The standalone `zipalign` binary is not installed; STORED-entry 4-byte alignment is instead enforced by `scripts/apk-pack.py` and asserted by the verifier.

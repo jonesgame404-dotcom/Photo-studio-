@@ -1,0 +1,332 @@
+{
+  "ok": true,
+  "apk": "dist-apk/city-builder-pro-0.2.0-debug.apk",
+  "bytes": 948603,
+  "apkSha256": "54c7c9e308c89a1ce88ae342c14a070ca040fdb4274e2bbf63e5bf1d947ff9d4",
+  "entries": 30,
+  "storedEntries": 2,
+  "webFiles": 21,
+  "matchesLocalBuild": "dist",
+  "signerCertSha256": [
+    "c5af70868f00a191d6f4aecb48f1b3fbfc1dfe7031b9252af92eaec311b60b20"
+  ],
+  "signerCerts": [
+    {
+      "sha256": "c5af70868f00a191d6f4aecb48f1b3fbfc1dfe7031b9252af92eaec311b60b20",
+      "subject": "CN=City Builder Pro Debug O=CityBuilderPro C=IN",
+      "validFrom": "Dec 11 05:53:54 2026 GMT",
+      "validTo": "Dec  3 05:53:54 2056 GMT"
+    }
+  ],
+  "v3": [
+    {
+      "minSdk": 24,
+      "maxSdk": 2147483647
+    }
+  ],
+  "signatures": {
+    "v1": true,
+    "v2": true,
+    "v3": true
+  },
+  "badging": {
+    "package": "com.citybuilderpro.app",
+    "versionCode": 5,
+    "versionName": "0.2.0",
+    "minSdk": 24,
+    "targetSdk": 34,
+    "launchable": "com.citybuilderpro.app.MainActivity"
+  },
+  "permissions": [
+    "uses-permission: name='android.permission.VIBRATE'"
+  ],
+  "external": {
+    "aapt2": true,
+    "opensslCms": "verified",
+    "apksigner": true,
+    "zipalign": "not-installed",
+    "androguard": "passed"
+  },
+  "checks": [
+    {
+      "name": "zip.eocd",
+      "ok": true,
+      "detail": "30 entries, CD @ 946176"
+    },
+    {
+      "name": "zip.crc32_and_alignment",
+      "ok": true,
+      "detail": "30 entries CRC-verified; 2 STORED entries 4-byte aligned"
+    },
+    {
+      "name": "entry.AndroidManifest.xml",
+      "ok": true,
+      "detail": "present"
+    },
+    {
+      "name": "entry.resources.arsc",
+      "ok": true,
+      "detail": "present"
+    },
+    {
+      "name": "entry.classes.dex",
+      "ok": true,
+      "detail": "present"
+    },
+    {
+      "name": "resources.arsc.stored",
+      "ok": true,
+      "detail": "STORED & aligned"
+    },
+    {
+      "name": "classes.dex.stored",
+      "ok": true,
+      "detail": "STORED & aligned"
+    },
+    {
+      "name": "dex.magic",
+      "ok": true,
+      "detail": "dex\n035\u0000"
+    },
+    {
+      "name": "dex.adler32",
+      "ok": true,
+      "detail": "0xb7163db4"
+    },
+    {
+      "name": "dex.sha1_header",
+      "ok": true,
+      "detail": "231408474429f843"
+    },
+    {
+      "name": "manifest.axml",
+      "ok": true,
+      "detail": "binary AXML header 0x00080003"
+    },
+    {
+      "name": "resources.arsc.header",
+      "ok": true,
+      "detail": "RES_TABLE_TYPE 0x0002"
+    },
+    {
+      "name": "web.index_html",
+      "ok": true,
+      "detail": "8189 B"
+    },
+    {
+      "name": "web.no_dev_urls",
+      "ok": true,
+      "detail": "no dev-server URLs or TS entry"
+    },
+    {
+      "name": "web.relative_refs",
+      "ok": true,
+      "detail": "./favicon.svg"
+    },
+    {
+      "name": "web.ref:favicon.svg",
+      "ok": true,
+      "detail": "referenced bundle exists in APK"
+    },
+    {
+      "name": "web.relative_refs",
+      "ok": true,
+      "detail": "./assets/index-Cdjc7rsy.js"
+    },
+    {
+      "name": "web.ref:assets/index-Cdjc7rsy.js",
+      "ok": true,
+      "detail": "referenced bundle exists in APK"
+    },
+    {
+      "name": "web.relative_refs",
+      "ok": true,
+      "detail": "./assets/three-CiVsFiNa.js"
+    },
+    {
+      "name": "web.ref:assets/three-CiVsFiNa.js",
+      "ok": true,
+      "detail": "referenced bundle exists in APK"
+    },
+    {
+      "name": "web.relative_refs",
+      "ok": true,
+      "detail": "./assets/index-CdJULBeI.css"
+    },
+    {
+      "name": "web.ref:assets/index-CdJULBeI.css",
+      "ok": true,
+      "detail": "referenced bundle exists in APK"
+    },
+    {
+      "name": "web.has_js_bundle",
+      "ok": true,
+      "detail": "./assets/index-Cdjc7rsy.js, ./assets/three-CiVsFiNa.js"
+    },
+    {
+      "name": "web.has_css_bundle",
+      "ok": true,
+      "detail": "./assets/index-CdJULBeI.css"
+    },
+    {
+      "name": "web.bundle_size",
+      "ok": true,
+      "detail": "21 files under assets/www/"
+    },
+    {
+      "name": "web.boot_guard",
+      "ok": true,
+      "detail": "ES5 boot diagnostics + legacy shims embedded"
+    },
+    {
+      "name": "web.es2017:index-Cdjc7rsy.js",
+      "ok": true,
+      "detail": "parses as ES2017 module (WebView 61+)"
+    },
+    {
+      "name": "web.es2017:three-CiVsFiNa.js",
+      "ok": true,
+      "detail": "parses as ES2017 module (WebView 61+)"
+    },
+    {
+      "name": "web.matches_local_build",
+      "ok": true,
+      "detail": "identical to dist/index.html"
+    },
+    {
+      "name": "sig.v1_files",
+      "ok": true,
+      "detail": "META-INF/SIGNER-K.SF, META-INF/SIGNER-K.RSA"
+    },
+    {
+      "name": "sig.v1_entry_digests",
+      "ok": true,
+      "detail": "27 entry digests verified"
+    },
+    {
+      "name": "sig.v1_manifest_digest",
+      "ok": true,
+      "detail": "CERT.SF -> MANIFEST.MF SHA-256 OK"
+    },
+    {
+      "name": "sig.v1_declares_v2_v3",
+      "ok": true,
+      "detail": "X-Android-APK-Signed: 2, 3"
+    },
+    {
+      "name": "sig.v1_section_digests",
+      "ok": true,
+      "detail": "27/27 .SF section digests verified"
+    },
+    {
+      "name": "sig.block_magic_sizes",
+      "ok": true,
+      "detail": "4096 B @ 942080"
+    },
+    {
+      "name": "sig.v2_present",
+      "ok": true,
+      "detail": "1543 B pair"
+    },
+    {
+      "name": "sig.v3_present",
+      "ok": true,
+      "detail": "1543 B pair"
+    },
+    {
+      "name": "sig.v2_crypto_and_content_digest",
+      "ok": true,
+      "detail": "RSASSA-PKCS1-v1_5-SHA256"
+    },
+    {
+      "name": "sig.v3_crypto_and_content_digest",
+      "ok": true,
+      "detail": "SDK 24..2147483647: RSASSA-PKCS1-v1_5-SHA256"
+    },
+    {
+      "name": "sig.v2_v3_same_signer",
+      "ok": true,
+      "detail": "v2 and v3 signer certs match"
+    },
+    {
+      "name": "sig.signer_cert",
+      "ok": true,
+      "detail": "c5af70868f00a191…"
+    },
+    {
+      "name": "sig.expected_cert",
+      "ok": true,
+      "detail": "expected c5af70868f00a191…"
+    },
+    {
+      "name": "aapt2.badging",
+      "ok": true,
+      "detail": "package: name='com.citybuilderpro.app' versionCode='5' versionName='0.2.0' platformBuildVersionName='14' platformBuildVersionCode='34' compileSdkVersion='34' compileSdkVersionCodename='14'"
+    },
+    {
+      "name": "aapt2.package",
+      "ok": true,
+      "detail": "com.citybuilderpro.app"
+    },
+    {
+      "name": "aapt2.version",
+      "ok": true,
+      "detail": "0.2.0 (5)"
+    },
+    {
+      "name": "aapt2.sdk_levels",
+      "ok": true,
+      "detail": "min 24, target 34"
+    },
+    {
+      "name": "aapt2.launchable",
+      "ok": true,
+      "detail": "com.citybuilderpro.app.MainActivity"
+    },
+    {
+      "name": "aapt2.permissions",
+      "ok": true,
+      "detail": "package: com.citybuilderpro.app; uses-permission: name='android.permission.VIBRATE'"
+    },
+    {
+      "name": "aapt2.no_internet_permission",
+      "ok": true,
+      "detail": "offline shell: no INTERNET permission"
+    },
+    {
+      "name": "aapt2.no_broad_storage",
+      "ok": true,
+      "detail": "SAF only"
+    },
+    {
+      "name": "sig.v1_openssl_cms",
+      "ok": true,
+      "detail": "PKCS#7 RSA signature over CERT.SF verified by OpenSSL"
+    },
+    {
+      "name": "apksigner.verify",
+      "ok": true,
+      "detail": "Verifies; Verified using v1 scheme (JAR signing): true; Verified using v2 scheme (APK Signature Scheme v2): true; Verified using v3 scheme (APK Signature Scheme v3): true; Verified using v3.1 scheme (APK Signature Scheme v3.1): false; Verified using v4 scheme (APK Signature Scheme v4): false"
+    },
+    {
+      "name": "androguard.parse",
+      "ok": true,
+      "detail": "ECTORY_ITEM'. Required time 0:00.0000\n2026-12-12 01:49:49.269 +00:00 | DEBUG    | androguard.core.dex:parse:7636 - Starting parsing map_item 'CLASS_DEF_ITEM'\n2026-12-12 01:49:49.269 +00:00 | DEBUG    | androguard.core.dex:parse:7757 - End of parsing map_item 'CLASS_DEF_ITEM'. Required time 0:00.0001"
+    },
+    {
+      "name": "androguard.valid_and_signed",
+      "ok": true,
+      "detail": "{\"package\":\"com.citybuilderpro.app\",\"versionName\":\"0.2.0\",\"versionCode\":\"5\",\"minSdk\":\"24\",\"targetSdk\":\"34\",\"validApk\":true,\"v1\":true,\"v2\":true,\"v3\":true,\"permissions\":[\"android.permission.VIBRATE\"],\"certsSha256\":[\"c5af70868f00a191d6f4aecb48f1b3fbfc1dfe7031b9252af92eaec311b60b20\"],\"dexCount\":1,\"dexClasses\":19,\"dexMethods\":100,\"hasMainActivity\":true}"
+    },
+    {
+      "name": "androguard.cert_matches",
+      "ok": true,
+      "detail": "signer cert matches independent parser"
+    },
+    {
+      "name": "androguard.dex_disassembly",
+      "ok": true,
+      "detail": "19 classes, 100 methods fully disassembled, MainActivity present"
+    }
+  ]
+}
